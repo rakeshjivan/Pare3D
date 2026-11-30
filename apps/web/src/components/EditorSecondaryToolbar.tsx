@@ -518,6 +518,8 @@ export function SecondaryToolbar({
   onShowHidden,
   onToggleHidden,
   onUngroup,
+  onUngroupAll,
+  canUngroupAll,
   onUndo,
   onTopPanel,
   onAddShape,
@@ -722,6 +724,8 @@ export function SecondaryToolbar({
   onShowHidden: () => void;
   onToggleHidden: () => void;
   onUngroup: () => void;
+  onUngroupAll?: () => void;
+  canUngroupAll?: boolean;
   onUndo: () => void;
   onTopPanel: (panel: TopPanel) => void;
   onAddShape: (shape: ShapeAsset) => void;
@@ -1110,6 +1114,8 @@ export function SecondaryToolbar({
     { id: "group", label: t("editor.tool.group"), icon: ToolbarGroupIcon, action: onGroup, enabled: canGroup },
     { id: "bundle", label: t("editor.tool.bundle"), icon: ToolbarBundleIcon, action: onBundle, enabled: canGroup },
     { id: "ungroup", label: t("editor.tool.ungroup"), icon: ToolbarUngroupIcon, action: onUngroup, enabled: canUngroup },
+    // layerling 1.180: every group inside the selection taken apart at once.
+    ...(onUngroupAll ? [{ id: "ungroup-all", label: t("contextMenu.ungroupAll"), icon: ToolbarUngroupIcon, action: onUngroupAll, enabled: Boolean(canUngroupAll) }] : []),
     // Layerling (#372): the first click shows what the shapes share, the second applies it.
     { id: "intersect", label: t("editor.tool.intersect"), icon: ToolbarIntersectionIcon, action: onIntersect, enabled: canIntersect || intersectPreviewActive, active: intersectPreviewActive },
     // Fork (build 25): a smooth piece joining two bodies.

@@ -60,8 +60,11 @@ async function editorTools() {
   const serverPath = [join(here, "layerling-mcp-server.mjs"), join(here, "../../scripts/layerling-mcp-server.mjs")].find((path) => existsSync(path));
   const source = serverPath ? await readFile(serverPath, "utf8") : "";
   const actions = Object.fromEntries([...source.matchAll(/case "(layerling_\w+)":\s*return bridgeCommand\("(\w+)"/g)].map((match) => [match[1], match[2]]));
-  const all = (module?.tools ?? []).filter((tool) => actions[tool.name]);
-  toolCache = { all, actions, serverPath };
+  const settings = await importFirst(["layerling-mcp-shape-settings.mjs", "../../scripts/layerling-mcp-shape-settings.mjs"]);
+  // Answered here, not by the editor: the settings of each shape kind.
+  const local = settings?.lookupShapeSettings ? new Set(["layerling_shape_settings"]) : new Set();
+  const all = (module?.tools ?? []).filter((tool) => actions[tool.name] || local.has(tool.name));
+  toolCache = { all, actions, serverPath, module, settings };
   return toolCache;
 }
 
@@ -69,13 +72,13 @@ const CORE = [
   "read_scene", "list_objects", "select_objects", "delete_objects", "move_object", "create_shape", "update_object", "align_objects",
   "scale_objects", "lay_flat", "group_objects", "ungroup_objects", "boolean_cut", "intersect_objects", "separate_parts", "list_edges",
   "list_faces", "apply_edge_treatment", "hollow_object", "array_objects", "cut_out", "punch", "split_objects", "rename_project",
-  "inspect_errors", "text_block", "check_print", "mate_faces", "offset_object",
+  "inspect_errors", "text_block", "check_print", "mate_faces", "offset_object", "shape_settings",
 ].map((name) => `layerling_${name}`);
 // The settings of create_shape and update_object that keep their description; all others keep name and type.
 const DESCRIBED = new Set([
   "kind", "id", "ids", "name", "color", "x", "y", "z", "elevation", "width", "depth", "height", "length", "diameter", "radius",
   "rotationX", "rotationY", "rotationZ", "hole", "sides", "segments", "wall", "wallThickness", "topRadius", "bottomRadius",
-  "cornerRadius", "text", "fontSize", "teeth", "threadSize", "screwSize", "gridfinityType", "position",
+  "cornerRadius", "text", "fontSize", "teeth", "threadSize", "screwSize", "gridfinityType", "position", "settings",
 ]);
 
 const clip = (text, length) => (typeof text === "string" && text.length > length ? `${text.slice(0, length)}…` : text);
@@ -133,7 +136,10 @@ export async function chatgptTools() {
 }
 
 export async function runEditorTool(name, args) {
-  const { all, actions } = await editorTools();
+  const { all, actions, module, settings } = await editorTools();
+  if (name === "layerling_shape_settings" && settings?.lookupShapeSettings) {
+    return settings.lookupShapeSettings(module.lookupSettingSchema, module.creatableShapeKinds, args?.kinds ?? args?.kind, args?.topics);
+  }
   if (name === "pare_tool_help") {
     const tool = all.find((candidate) => candidate.name === args?.tool);
     return tool ? { name: tool.name, description: tool.description, settings: tool.inputSchema } : { error: `No tool called ${args?.tool}.` };
@@ -141,7 +147,16 @@ export async function runEditorTool(name, args) {
   if (name === "pare_use_tool") return runEditorTool(String(args?.tool || ""), args?.arguments ?? {});
   const action = actions[name];
   if (!action) return { error: `No tool called ${name}.` };
-  const { editorNumber, editorId, timeoutMs, ...params } = args ?? {};
+  let given = args ?? {};
+  if ((name === "layerling_create_shape" || name === "layerling_update_object") && given.settings && settings?.flattenShapeSettings) {
+    const toolProperties = all.find((tool) => tool.name === name)?.inputSchema?.properties ?? {};
+    try {
+      given = settings.flattenShapeSettings(given, { schema: module.lookupSettingSchema, toolProperties, kind: given.kind ?? (name === "layerling_create_shape" ? "box" : undefined) });
+    } catch (error) {
+      return { error: error instanceof Error ? error.message : String(error) };
+    }
+  }
+  const { editorNumber, editorId, timeoutMs, ...params } = given;
   const result = await dispatchCommand({ editorNumber, editorId, action, params, timeoutMs: typeof timeoutMs === "number" ? timeoutMs : 60_000 });
   return result.ok ? (result.data ?? { ok: true }) : { error: result.error || "The editor could not do that." };
 }
@@ -158,7 +173,7 @@ How the editor works:
 - The workplane (build plate) is the x-z plane; y points up. read_scene reports each object's position.x and position.z on the plate and its elevation (height of its bottom above the plate), and width (x), depth (z) and height (y).
 - Objects are solids or holes. A hole cuts away where it overlaps a solid once both are grouped (group_objects) or with boolean_cut. Make holes slightly larger than the part they take (0.2 to 0.4 mm clearance for printed fits).
 - Start by calling layerling_read_scene to see what is there, unless you already know.
-- Use layerling_create_shape for new parts (kind, sizes, position) and layerling_update_object to change one. Use pare_tool_help to see every setting of a shape kind before using settings you have not seen described.
+- Use layerling_create_shape for new parts (kind, sizes, position) and layerling_update_object to change one. Call layerling_shape_settings with a kind to get the names, units and limits of its further settings (they go in settings), before using ones you have not seen.
 - Round or bevel edges with layerling_list_edges then layerling_apply_edge_treatment; hollow parts with layerling_hollow_object; repeat parts with layerling_array_objects.
 - Keep parts on the plate (elevation 0) unless asked otherwise, and inside a 180 mm cube unless the person gives other sizes.
 - Give parts short, clear names. Every change can be undone by the person, so go ahead without asking unless the request is truly unclear.

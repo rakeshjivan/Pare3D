@@ -338,7 +338,9 @@
 }
 
 :where(html[data-palette="classic"]) .whats-new-version h2 {
-  color: #1459a3;
+  color: #114b88;
+  background: #539cea;
+  border-left: 5px solid #2570c1;
 }
 
 :where(html[data-palette="classic"]) .whats-new-version li span {
@@ -560,6 +562,10 @@
 :where(html[data-palette="classic"]) .dashboard-confirm-save {
   border: 1px solid #13549a;
   background: #13549a;
+}
+
+:where(html[data-palette="classic"]) .height-colours-swatch {
+  border: 1px solid rgba(38, 44, 53, 0.35);
 }
 
 :where(html[data-palette="classic"]) .dashboard-rename-dialog > label {
@@ -810,6 +816,62 @@
 }
 
 :where(html[data-palette="classic"]) .edge-modifier-field select {
+  color: #2e353f;
+  border: 1px solid #a3acb7;
+}
+
+:where(html[data-palette="classic"]) .box-actions-card {
+  color: #2e353f;
+  background: #f8f9fa;
+  border: 1px solid #cbd0d7;
+}
+
+:where(html[data-palette="classic"]) .box-actions-card > span {
+  color: #4c5969;
+}
+
+:where(html[data-palette="classic"]) .box-actions-buttons button,
+:where(html[data-palette="classic"]) .tool-next-step button,
+:where(html[data-palette="classic"]) .lid-change-rooms {
+  color: #38424e;
+  border: 1px solid #bdc4cc;
+}
+
+:where(html[data-palette="classic"]) .box-actions-buttons button:hover:not(:disabled),
+:where(html[data-palette="classic"]) .tool-next-step button:hover:not(:disabled),
+:where(html[data-palette="classic"]) .lid-change-rooms:hover:not(:disabled) {
+  color: #114b88;
+  background: #f0f2f5;
+  border-color: #4b89cc;
+}
+
+:where(html[data-palette="classic"]) .lid-preview {
+  border-top: 1px solid #d7dde5;
+}
+
+:where(html[data-palette="classic"]) .lid-preview-show {
+  color: #1459a3;
+}
+
+:where(html[data-palette="classic"]) .lid-preview-show:focus-visible {
+  outline: 2px solid #4b89cc;
+}
+
+:where(html[data-palette="classic"]) .lid-rooms-plan-body {
+  fill: #d2d9e2;
+  stroke: #8e99a7;
+}
+
+:where(html[data-palette="classic"]) .lid-rooms-plan-room {
+  fill: #f8f9fa;
+  stroke: #8e99a7;
+}
+
+:where(html[data-palette="classic"]) .lid-rooms-plan text {
+  fill: #2e353f;
+}
+
+:where(html[data-palette="classic"]) .lid-label-row input {
   color: #2e353f;
   border: 1px solid #a3acb7;
 }
@@ -1456,6 +1518,10 @@
 
 :where(html[data-palette="classic"]) .import-option input {
   accent-color: #14579f;
+}
+
+:where(html[data-palette="classic"]) .import-option.import-color-option input {
+  border: 1px solid #b7bdc6;
 }
 
 :where(html[data-palette="classic"]) .import-option.import-width-option input {
@@ -2153,6 +2219,14 @@
   stroke: #114b88;
 }
 
+:where(html[data-palette="classic"]) .section-measure-across-line {
+  stroke: #1662b2;
+}
+
+:where(html[data-palette="classic"]) .section-measure-across {
+  stroke: #1662b2;
+}
+
 :where(html[data-palette="classic"]) .section-measure-hover.center,
 :where(html[data-palette="classic"]) .section-measure-hover.opposite {
   fill: rgba(22, 98, 178, 0.22);
@@ -2447,8 +2521,7 @@
 }
 
 :where(html[data-palette="classic"]) .transform-handle.corner,
-:where(html[data-palette="classic"]) .transform-handle.height-top,
-:where(html[data-palette="classic"]) .transform-handle.height-lift {
+:where(html[data-palette="classic"]) .transform-handle.height-top {
   background: #edf0f4;
 }
 
@@ -2460,6 +2533,10 @@
 :where(html[data-palette="classic"]) .transform-handle.edge,
 :where(html[data-palette="classic"]) .transform-handle.dark {
   background: #293038;
+}
+
+:where(html[data-palette="classic"]) .transform-handle.height-lift {
+  --slide-handle-halo: rgba(250, 251, 252, 0.95);
 }
 
 :where(html[data-palette="classic"]) .transform-overlay.locked {
@@ -2779,6 +2856,10 @@
   box-shadow: 0 0 0 2px rgba(17, 75, 136, 0.12);
 }
 
+:where(html[data-palette="classic"]) .gear-type-options.icon-options .latch-kind-accent {
+  color: #155ca9;
+}
+
 :where(html[data-palette="classic"]) .check-property {
   color: #515e6f;
 }
@@ -2957,6 +3038,11 @@
   color: #114b88;
 }
 
+:where(html[data-palette="classic"]) .surface-texture-actions {
+  background: rgba(244, 246, 248, 0.98);
+  border-top: 1px solid rgba(217, 223, 230, 0.9);
+}
+
 :where(html[data-palette="classic"]) .vase-drawing {
   --surface: #fbfcfd;
   --grid: #c5cad1;
@@ -2966,6 +3052,50 @@
 
 :where(html[data-palette="classic"]) .vase-print-notes {
   color: #4c5868;
+}
+
+:where(html[data-palette="classic"]) .vase-print-verdict.supports {
+  color: #114b88;
+  background: #e2e7ed;
+}
+
+:where(html[data-palette="classic"]) .vase-print-verdict.notes {
+  color: #465261;
+  background: #e0e5eb;
+}
+
+:where(html[data-palette="classic"]) .vase-tile-picture {
+  background: #d7dee6;
+}
+
+:where(html[data-palette="classic"]) .vase-leaf-head {
+  color: #515e6f;
+}
+
+:where(html[data-palette="classic"]) .vase-leaf-editor svg {
+  background: #ebeef2;
+  border: 1px solid #d1d5da;
+}
+
+:where(html[data-palette="classic"]) .vase-leaf-axis {
+  stroke: #b1b8c2;
+}
+
+:where(html[data-palette="classic"]) .vase-leaf-outline {
+  fill: #d2d6dc;
+  stroke: #5d6c80;
+}
+
+:where(html[data-palette="classic"]) .vase-leaf-point {
+  stroke: #1d72ce;
+}
+
+:where(html[data-palette="classic"]) .vase-link-button {
+  color: #13569c;
+}
+
+:where(html[data-palette="classic"]) .vase-link-button:disabled {
+  color: #9ba5b1;
 }
 
 :where(html[data-palette="classic"]) .text-layers-body .text-layers-names {
@@ -3002,6 +3132,18 @@
 
 :where(html[data-palette="classic"]) .property-hint {
   color: #5d6c80;
+}
+
+:where(html[data-palette="classic"]) .shape-inspector .tag-side-switch {
+  border: 1px solid rgba(81, 94, 111, 0.3);
+}
+
+:where(html[data-palette="classic"]) .shape-inspector .tag-side-switch button.active {
+  background: #1b79de;
+}
+
+:where(html[data-palette="classic"]) .shape-inspector .name-tag-count-separator {
+  border-top: 1px solid rgba(81, 94, 111, 0.22);
 }
 
 :where(html[data-palette="classic"]) .name-tag-layers-heading {
@@ -3484,6 +3626,10 @@
   color: #4d5a6a;
 }
 
+:where(html[data-palette="classic"]) .workspace-range.workspace-space-mouse-speed > span {
+  color: #4d5a6a;
+}
+
 :where(html[data-palette="classic"]) .workspace-history-range-control input {
   accent-color: #1663b6;
 }
@@ -3522,6 +3668,14 @@
   color: #4d596a;
 }
 
+:where(html[data-palette="classic"]) .workspace-custom-snap-row {
+  border-bottom: 1px solid #e3e7ed;
+}
+
+:where(html[data-palette="classic"]) .workspace-custom-snap-row .workspace-custom-snap-order .workspace-custom-snap-grip {
+  color: #7c8898;
+}
+
 :where(html[data-palette="classic"]) .workspace-custom-snap-row input {
   color: #363f4b;
   border: 1px solid #c8cdd4;
@@ -3537,8 +3691,8 @@
   border: 1px solid #c8cdd4;
 }
 
-:where(html[data-palette="classic"]) .workspace-custom-snap-row button:hover,
-:where(html[data-palette="classic"]) .workspace-custom-snap-add:hover {
+:where(html[data-palette="classic"]) .workspace-custom-snap-row button:not(:disabled):hover,
+:where(html[data-palette="classic"]) .workspace-custom-snap-add:not(:disabled):hover {
   background: #f0f2f5;
   border-color: #4b89cc;
 }
@@ -3738,6 +3892,39 @@
 
 :where(html[data-palette="classic"]) .outliner-search-clear:hover {
   color: #2e3640;
+}
+
+:where(html[data-palette="classic"]) .outliner-sets {
+  border-bottom: 1px solid #e2e7ed;
+  background: #f6f7f9;
+}
+
+:where(html[data-palette="classic"]) .outliner-set-name {
+  border: 1px solid #d3d7dc;
+}
+
+:where(html[data-palette="classic"]) .outliner-set-name small {
+  color: #576578;
+}
+
+:where(html[data-palette="classic"]) .outliner-set-name:hover:not(:disabled) {
+  border-color: #1663b4;
+}
+
+:where(html[data-palette="classic"]) .outliner-set-input,
+:where(html[data-palette="classic"]) .workspace-profiles input,
+:where(html[data-palette="classic"]) .workspace-profiles select {
+  border: 1px solid #d3d7dc;
+}
+
+:where(html[data-palette="classic"]) .outliner-set-save {
+  color: #125093;
+}
+
+:where(html[data-palette="classic"]) .workspace-profiles {
+  color: #4d596a;
+  background: #eff1f4;
+  border-top: 1px solid #e1e5ec;
 }
 
 :where(html[data-palette="classic"]) .outliner-list-wrap::-webkit-scrollbar-thumb {
@@ -3953,6 +4140,10 @@
   color: #556375;
 }
 
+:where(html[data-palette="classic"]) .shape-context-menu-note {
+  color: #556375;
+}
+
 :where(html[data-palette="classic"]) .safe-mode-screen .workspace-modal-backdrop {
   background: rgba(23, 26, 31, 0.35);
 }
@@ -4070,6 +4261,10 @@
 
 :where(html[data-palette="classic"]) .plate-bar-rename {
   border: 1px solid #1459a3;
+}
+
+:where(html[data-palette="classic"]) .plate-bar-per-row {
+  border: 1px solid #cbd0d7;
 }
 
 :where(html[data-palette="classic"]) .plate-bar-separator {
@@ -4467,6 +4662,11 @@
 
 :where(html[data-palette="classic"]) .whats-new-version .whats-new-points li {
   color: #4c5969;
+}
+
+:where(html[data-palette="classic"]) .whats-new-topic {
+  border-bottom: 1px solid #cfd3d9;
+  color: #2b333c;
 }
 
 :where(html[data-palette="classic"]) .whats-new-guide-link {

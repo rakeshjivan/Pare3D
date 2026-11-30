@@ -5,7 +5,7 @@ import { useEffect, useRef, useState } from "react";
 import { useWheelField } from "@/lib/useWheelField";
 import { wheelBaseStep, wheelNextValue } from "@/lib/wheelValueStep";
 import { displayStepFromMillimeters, displayToMillimeters, formatMeasurementNumber, lengthDisplayUnit, millimetersToDisplay, parseMeasurementInput } from "@/lib/measurementUnits";
-import { SPLIT_AXIS_DISPLAY_ORDER, splitAxisLabel, splitRotationAxes, type SplitRotation } from "@/lib/modelSplit";
+import { MAX_SPLIT_PIECES, SPLIT_AXIS_DISPLAY_ORDER, clampSplitPieces, splitAxisLabel, splitRotationAxes, type SplitRotation } from "@/lib/modelSplit";
 import { GuideHelpLink } from "@/components/GuideHelpLink";
 import { EdgeModifierSlider } from "@/components/workplane/EdgeModifierPanel";
 import { MovableToolPanel } from "@/components/workplane/MovableToolPanel";
@@ -21,12 +21,15 @@ import {
   MAX_DOVETAIL_DEPTH,
   MAX_DOVETAIL_TURN,
   MAX_DOVETAIL_WIDTH,
+  MAX_LIP_WIDTH,
   MIN_CONNECTOR_DEPTH,
   MIN_CONNECTOR_DIAMETER,
   MIN_DOVETAIL_ANGLE,
   MIN_DOVETAIL_DEPTH,
   MIN_DOVETAIL_WIDTH,
   SPLIT_CONNECTOR_KINDS,
+  filamentDowelLength,
+  filamentDowels,
   splitMagnetPocket,
   type SplitConnectorKind,
   type SplitConnectorOptions,
@@ -64,24 +67,47 @@ const SPLIT_WORKPLANE_DIRECTIONS = [
 export type SplitConnectorPreviewState =
   | { state: "idle" }
   | { state: "working" }
-  | { state: "done"; tally: SplitConnectorTally; holes: number; points: Array<[number, number, number]>; tongues?: SplitTongueOutline[] };
+  | {
+    state: "done";
+    tally: SplitConnectorTally;
+    holes: number;
+    points: Array<[number, number, number]>;
+    tongues?: SplitTongueOutline[];
+    lips?: Array<Array<[number, number, number]>>;
+    /** The size a dovetail's tongues were given and whether they turned across, where the face had no room as set. */
+    dovetail?: { dovetailWidth: number; dovetailDepth: number; turned: boolean; upright?: boolean };
+  };
 
 /**
  * What the panel says under the connectors' settings: how many fit and on how many cut faces, and why some got none - in
- * a dovetail's own words where the dowels' would not fit it.
+ * a dovetail's own words where the dowels' would not fit it. With `filamentTip`, printed dowels that found no room on any
+ * cut face point to the filament dowels, which fit a thinner plate (Discussion #1986).
  */
-export function splitConnectorSummary(preview: SplitConnectorPreviewState, kind: SplitConnectorKind = "dowels"): string[] {
+export function splitConnectorSummary(
+  preview: SplitConnectorPreviewState,
+  kind: SplitConnectorKind = "dowels",
+  filamentTip = false,
+  asSet?: { dovetailWidth: number; dovetailDepth: number },
+): string[] {
   if (preview.state === "working") return [t("split.connectorsFinding")];
   if (preview.state !== "done") return [];
   const { tally, holes } = preview;
   const dovetail = kind === "dovetail";
   const lines: string[] = [];
   if (tally.faces > 0 && tally.placed === 0) {
-    lines.push(t(dovetail ? "split.dovetailNoRoom" : "split.connectorsNoRoom"));
+    lines.push(t(dovetail ? "split.dovetailNoRoom" : kind === "lip" ? "split.lipNoRoom" : "split.connectorsNoRoom"));
+    if (filamentTip && kind === "dowels") lines.push(t("split.dowelFilamentTip", { label: t("split.dowelFilament") }));
   } else if (tally.placed > 0) {
     lines.push(tally.faces === 1 ? t("split.connectorsFitOne", { count: tally.placed }) : t("split.connectorsFitMany", { count: tally.placed, faces: tally.faces }));
-    if (tally.tooSmall === 1) lines.push(t(dovetail ? "split.dovetailTooSmallOne" : "split.connectorsTooSmallOne"));
-    else if (tally.tooSmall > 1) lines.push(t(dovetail ? "split.dovetailTooSmallMany" : "split.connectorsTooSmallMany", { count: tally.tooSmall }));
+    // Where the face had no room for the tongues as set, what they were made instead (Discussion #2129).
+    const chosen = dovetail ? preview.dovetail : undefined;
+    if (chosen?.upright) lines.push(t("split.dovetailUpright"));
+    else if (chosen?.turned) lines.push(t("split.dovetailTurnedAcross"));
+    if (chosen && asSet && (chosen.dovetailWidth < asSet.dovetailWidth - 1e-6 || chosen.dovetailDepth < asSet.dovetailDepth - 1e-6)) {
+      lines.push(t("split.dovetailMadeSmaller", { width: chosen.dovetailWidth.toFixed(1), depth: chosen.dovetailDepth.toFixed(1) }));
+    }
+    if (tally.tooSmall === 1) lines.push(t(dovetail ? "split.dovetailTooSmallOne" : kind === "lip" ? "split.lipTooSmallOne" : "split.connectorsTooSmallOne"));
+    else if (tally.tooSmall > 1) lines.push(t(dovetail ? "split.dovetailTooSmallMany" : kind === "lip" ? "split.lipTooSmallMany" : "split.connectorsTooSmallMany", { count: tally.tooSmall }));
   }
   if (tally.tooThin > 0) lines.push(t("split.connectorsTooThin", { count: tally.tooThin }));
   if (holes > 0) lines.push(t("split.connectorsHoles"));
@@ -103,6 +129,8 @@ export function SplitPanel({
   connectorPreview,
   mode = "split",
   stretch = 10,
+  pieces = 2,
+  onPiecesChange = () => undefined,
   onModeChange = () => undefined,
   onStretchChange = () => undefined,
   onPickToggle,
@@ -131,6 +159,9 @@ export function SplitPanel({
   mode?: SplitMode;
   /** How much longer the bodies get at the plane in Stretch, in mm; minus makes them shorter. */
   stretch?: number;
+  /** How many pieces Split cuts into (Discussion #2244): 2 is the one plane, more spreads the planes evenly. */
+  pieces?: number;
+  onPiecesChange?: (pieces: number) => void;
   onModeChange?: (mode: SplitMode) => void;
   onStretchChange?: (stretch: number) => void;
   onPickToggle: () => void;
@@ -155,6 +186,9 @@ export function SplitPanel({
   const unit = lengthDisplayUnit(workspace).label;
   const formattedPosition = formatMeasurementNumber(displayPosition, workspace.accuracy, displayStep);
   const rotationAxes = splitRotationAxes(axis);
+  // Into more pieces the planes stand where the count puts them, so the position is not used (Discussion #2244).
+  const evenly = mode === "split" && pieces > 2;
+  const positionLocked = busy || evenly;
   const [positionEditing, setPositionEditing] = useState(false);
   const [positionDraft, setPositionDraft] = useState(formattedPosition);
   const applyDisplayPosition = (value: number) => {
@@ -193,7 +227,7 @@ export function SplitPanel({
       <div className="split-panel-header movable" title={t("panel.moveHint")} {...handleProps}>
         <div>
           <strong id="split-panel-title">{t("split.title")}</strong>
-          <span>{t(mode === "stretch" ? "split.stretchSubtitle" : "split.subtitle")}</span>
+          <span>{evenly ? t("split.piecesSubtitle", { count: pieces }) : t(mode === "stretch" ? "split.stretchSubtitle" : "split.subtitle")}</span>
         </div>
         <div className="panel-header-actions">
           <GuideHelpLink section="splitting" />
@@ -203,7 +237,7 @@ export function SplitPanel({
 
       <div className="split-panel-target">
         <strong>{targetCount === 1 ? t("split.targetOne") : t("split.targetMany", { count: targetCount })}</strong>
-        <span>{t(mode === "stretch" ? "split.stretchTargetHint" : "split.targetHint")}</span>
+        <span>{evenly ? t("split.piecesTargetHint", { count: pieces }) : t(mode === "stretch" ? "split.stretchTargetHint" : "split.targetHint")}</span>
       </div>
 
       <fieldset className="split-axis-control split-mode-control" disabled={busy}>
@@ -263,7 +297,7 @@ export function SplitPanel({
               value={positionEditing ? positionDraft : formattedPosition}
               aria-label={t("split.positionAria")}
               aria-describedby="split-position-unit"
-              disabled={busy}
+              disabled={positionLocked}
               onFocus={(event) => {
                 positionWheelShownRef.current = null;
                 setPositionDraft(formattedPosition);
@@ -289,19 +323,20 @@ export function SplitPanel({
               }}
             />
             <small id="split-position-unit">{unit}</small>
-            <button
-              type="button"
-              className={`split-position-pick ${picking ? "active" : ""}`}
-              aria-pressed={picking}
-              aria-label={t("split.pickFace")}
-              title={t("split.pickFaceHint")}
-              disabled={busy}
-              onClick={onPickToggle}
-            >
-              <MousePointerClick size={17} />
-            </button>
           </span>
         </span>
+        {/* With its name beside the symbol (Discussion #2082): the symbol alone did not say what it does. */}
+        <button
+          type="button"
+          className={`split-position-pick ${picking ? "active" : ""}`}
+          aria-pressed={picking}
+          title={t("split.pickFaceHint")}
+          disabled={busy}
+          onClick={onPickToggle}
+        >
+          <MousePointerClick size={17} aria-hidden="true" />
+          <span>{t("split.pickFace")}</span>
+        </button>
         <input
           type="range"
           min={displayMin}
@@ -310,7 +345,7 @@ export function SplitPanel({
           value={displayPosition}
           aria-label={t("split.positionSliderAria")}
           aria-valuetext={t("split.positionValue", { value: formattedPosition, unit })}
-          disabled={busy}
+          disabled={positionLocked}
           onChange={(event) => applyDisplayPosition(event.currentTarget.valueAsNumber)}
         />
       </div>
@@ -325,6 +360,21 @@ export function SplitPanel({
           onChange={(value) => onRotationChange(index as 0 | 1, rotationAxis === "z" ? -value || 0 : value)}
         />
       ))}
+
+      {mode === "split" ? (<>
+        <EdgeModifierSlider
+          label={t("split.pieces")}
+          value={pieces}
+          min={2}
+          max={MAX_SPLIT_PIECES}
+          step={1}
+          decimals={0}
+          workspace={workspace}
+          disabled={busy}
+          onChange={(value) => onPiecesChange(clampSplitPieces(value))}
+        />
+        {evenly ? <p className="split-panel-help">{t("split.piecesHelp", { count: pieces })}</p> : null}
+      </>) : null}
 
       {mode === "stretch" ? (<>
         <EdgeModifierSlider
@@ -360,18 +410,45 @@ export function SplitPanel({
       </fieldset>
       {connectors.kind === "none" ? null : (<>
         <p className="split-panel-help">{t(`split.connectors.${connectors.kind}Hint`)}</p>
-        <EdgeModifierSlider
-          label={t("split.connectorCount")}
-          value={connectors.count}
-          min={0}
-          max={MAX_CONNECTOR_COUNT}
-          step={1}
-          decimals={0}
-          workspace={workspace}
-          disabled={busy}
-          onChange={(value) => onConnectorsChange({ count: value })}
-        />
-        {connectors.kind === "dovetail" ? (<>
+        {/* A lip is one ring on each hollow cut face: nothing to count. */}
+        {connectors.kind === "lip" ? null : (
+          <EdgeModifierSlider
+            label={t("split.connectorCount")}
+            value={connectors.count}
+            min={0}
+            max={MAX_CONNECTOR_COUNT}
+            step={1}
+            decimals={0}
+            workspace={workspace}
+            disabled={busy}
+            onChange={(value) => onConnectorsChange({ count: value })}
+          />
+        )}
+        {connectors.kind === "lip" ? (<>
+          <EdgeModifierSlider
+            label={t("split.lipDepth")}
+            value={connectors.depth}
+            min={MIN_CONNECTOR_DEPTH}
+            max={MAX_CONNECTOR_DEPTH}
+            step={0.5}
+            workspace={workspace}
+            length
+            disabled={busy}
+            onChange={(value) => onConnectorsChange({ depth: value })}
+          />
+          <EdgeModifierSlider
+            label={t("split.lipWidth")}
+            value={connectors.lipWidth}
+            min={0}
+            max={MAX_LIP_WIDTH}
+            step={0.2}
+            workspace={workspace}
+            length
+            disabled={busy}
+            onChange={(value) => onConnectorsChange({ lipWidth: value })}
+          />
+          {connectors.lipWidth === 0 ? <span className="shell-openings-summary">{t("split.lipWidthAuto")}</span> : null}
+        </>) : connectors.kind === "dovetail" ? (<>
           <EdgeModifierSlider
             label={t("split.dovetailWidth")}
             value={connectors.dovetailWidth}
@@ -405,17 +482,24 @@ export function SplitPanel({
             disabled={busy}
             onChange={(value) => onConnectorsChange({ dovetailAngle: value })}
           />
-          <EdgeModifierSlider
-            label={t("split.dovetailTurn")}
-            value={connectors.dovetailTurn}
-            min={-MAX_DOVETAIL_TURN}
-            max={MAX_DOVETAIL_TURN}
-            step={1}
-            unit="°"
-            workspace={workspace}
-            disabled={busy}
-            onChange={(value) => onConnectorsChange({ dovetailTurn: value })}
-          />
+          {/* A switch of its own, so that 0 can be asked for: lengthwise, whatever the face has room for (Discussion #2201). */}
+          <label className="edge-modifier-check" title={t("split.dovetailAutoTurnHint")}>
+            <input type="checkbox" checked={connectors.dovetailAutoTurn} disabled={busy} onChange={(event) => onConnectorsChange({ dovetailAutoTurn: event.currentTarget.checked })} />
+            <span>{t("split.dovetailAutoTurn")}</span>
+          </label>
+          {connectors.dovetailAutoTurn ? null : (
+            <EdgeModifierSlider
+              label={t("split.dovetailTurn")}
+              value={connectors.dovetailTurn}
+              min={-MAX_DOVETAIL_TURN}
+              max={MAX_DOVETAIL_TURN}
+              step={1}
+              unit="°"
+              workspace={workspace}
+              disabled={busy}
+              onChange={(value) => onConnectorsChange({ dovetailTurn: value })}
+            />
+          )}
         </>) : connectors.kind === "magnets" ? (<>
           <label className="edge-modifier-field">
             <span>{t("magnetPocket.size")}</span>
@@ -460,17 +544,26 @@ export function SplitPanel({
           </label>
           <span className="shell-openings-summary">{magnetPocketSummary(splitMagnetPocket(connectors))}</span>
         </>) : (<>
-          <EdgeModifierSlider
-            label={t("split.connectorDiameter")}
-            value={connectors.diameter}
-            min={MIN_CONNECTOR_DIAMETER}
-            max={MAX_CONNECTOR_DIAMETER}
-            step={0.5}
-            workspace={workspace}
-            length
-            disabled={busy}
-            onChange={(value) => onConnectorsChange({ diameter: value })}
-          />
+          {connectors.kind === "dowels" ? (
+            // Pieces of filament as the dowels, for a plate too thin for a printed one (Discussion #1986).
+            <label className="edge-modifier-check" title={t("split.dowelFilamentHint")}>
+              <input type="checkbox" checked={connectors.dowelFilament} disabled={busy} onChange={(event) => onConnectorsChange({ dowelFilament: event.currentTarget.checked })} />
+              <span>{t("split.dowelFilament")}</span>
+            </label>
+          ) : null}
+          {filamentDowels(connectors) ? null : (
+            <EdgeModifierSlider
+              label={t("split.connectorDiameter")}
+              value={connectors.diameter}
+              min={MIN_CONNECTOR_DIAMETER}
+              max={MAX_CONNECTOR_DIAMETER}
+              step={0.5}
+              workspace={workspace}
+              length
+              disabled={busy}
+              onChange={(value) => onConnectorsChange({ diameter: value })}
+            />
+          )}
           <EdgeModifierSlider
             label={t("split.connectorDepth")}
             value={connectors.depth}
@@ -482,7 +575,9 @@ export function SplitPanel({
             disabled={busy}
             onChange={(value) => onConnectorsChange({ depth: value })}
           />
-          {connectors.kind === "dowels" ? (
+          {filamentDowels(connectors) ? (
+            <span className="shell-openings-summary">{t("split.dowelFilamentCut", { length: String(filamentDowelLength(connectors)) })}</span>
+          ) : connectors.kind === "dowels" ? (
             // For a printer whose bed moves, where the standing dowels wobble loose (breakawayBase.ts).
             <label className="edge-modifier-check" title={t("split.dowelBaseHint")}>
               <input type="checkbox" checked={connectors.dowelBase} disabled={busy} onChange={(event) => onConnectorsChange({ dowelBase: event.currentTarget.checked })} />
@@ -503,7 +598,7 @@ export function SplitPanel({
         />
         {fromPrinterPlay("split.connectorClearance", connectors.clearance, printerPlay) ? <span className="shell-openings-summary">{t("printerPlay.fromFitTest")}</span> : null}
         <div className="split-connector-summary" role="status">
-          {splitConnectorSummary(connectorPreview, connectors.kind).map((line) => <span key={line}>{line}</span>)}
+          {splitConnectorSummary(connectorPreview, connectors.kind, connectors.kind === "dowels" && !connectors.dowelFilament, connectors).map((line) => <span key={line}>{line}</span>)}
         </div>
       </>)}
       </>)}

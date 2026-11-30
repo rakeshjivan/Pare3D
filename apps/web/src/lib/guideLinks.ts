@@ -26,6 +26,8 @@ export const GUIDE_CHAPTERS = {
   ai: { en: "ai-with-mcp" },
   tablet: { en: "tablet-and-touch" },
   offline: { en: "offline-and-install" },
+  // Frequent questions, each answered in a few sentences with the way into the chapters.
+  faq: { en: "faq" },
 } as const satisfies Record<string, { en: string } & Partial<Record<Language, string>>>;
 
 export type GuideChapter = keyof typeof GUIDE_CHAPTERS;
@@ -159,6 +161,27 @@ export const GUIDE_SECTIONS = {
   makeFromPhoto: { chapter: "shapes", en: "making-from-a-photo-or-a-pattern" },
   spaceOut: { chapter: "select", en: "spacing-parts-out" },
   printFit: { chapter: "printing", en: "holes-that-fit" },
+  patties: { chapter: "shapes", en: "patties-a-pattern-plate" },
+  latch: { chapter: "threads", en: "latch" },
+  sketchStart: { chapter: "sketches", en: "starting-a-sketch" },
+  // Answers in the FAQ that a message of the program leads to (lib/noticeHelp.ts).
+  faqSlowMesh: { chapter: "faq", en: "why-does-pare-3d-get-slow-with-my-stl" },
+  faqHistoryShorter: { chapter: "faq", en: "why-are-steps-missing-from-my-history" },
+  faqStorageFull: { chapter: "faq", en: "what-do-i-do-when-the-browser-s-storage-is-full" },
+  faqStorageBroken: { chapter: "faq", en: "the-design-is-not-saved-although-the-storage-is-nearly-empty-what-now" },
+  faqTooLarge: { chapter: "faq", en: "my-design-is-too-large-to-save-what-now" },
+  faqOutOfMemory: { chapter: "faq", en: "the-browser-has-run-out-of-memory-what-helps" },
+  faqOpensSlowly: { chapter: "faq", en: "a-design-opens-very-slowly-or-not-at-all-what-can-i-do" },
+  faqStandsStill: { chapter: "faq", en: "the-editor-stands-still-or-computes-for-a-long-time-wait-or-reload" },
+  faqWebgl: { chapter: "faq", en: "the-3d-view-stays-empty-or-a-message-says-it-could-not-start-what-now" },
+  faqCutFails: { chapter: "faq", en: "why-does-a-cut-fail-or-why-is-my-mesh-not-watertight" },
+  faqFilletFails: { chapter: "faq", en: "why-can-a-fillet-not-be-applied" },
+  faqFilletsAfterSketch: { chapter: "faq", en: "why-are-my-fillets-gone-after-i-changed-the-sketch" },
+  faqEdgesOfImports: { chapter: "faq", en: "why-can-i-not-pick-some-edges-of-an-imported-model" },
+  faqGroupingFails: { chapter: "faq", en: "why-does-grouping-fail-or-why-does-the-result-have-gaps" },
+  faqPrinterFit: { chapter: "faq", en: "why-does-pare-3d-say-a-part-does-not-fit-the-printer" },
+  // How the app updates itself.
+  faqOwnCopyUpdates: { chapter: "faq", en: "how-does-pare-3d-get-updates" },
 } as const satisfies Record<string, { chapter: GuideChapter; en: string } & Partial<Record<Language, string>>>;
 
 export type GuideSection = keyof typeof GUIDE_SECTIONS;
@@ -195,9 +218,10 @@ type GuideShape = {
   qrCode?: unknown;
   sbcBoard?: unknown;
   imagePlate?: unknown;
+  fan?: unknown;
 };
 
-export function guideSectionForShape(shape: GuideShape): GuideSection | undefined {
+export function guideSectionForShape(shape: GuideShape): GuideSection {
   // A name tag (#215) is a bundle, but its panel is explained with the text.
   if (shape.layeredText && shape.groupedShapes?.length) return "textLayers";
   // An icon tag is a bundle too; its card is explained next to the name tag.
@@ -208,6 +232,8 @@ export function guideSectionForShape(shape: GuideShape): GuideSection | undefine
   if (shape.sbcBoard) return "sbcBoard";
   // A reference image (#680) is explained with the other measuring aids.
   if (shape.imagePlate) return "referenceImage";
+  // A fan is a group, but it comes from the shape library and is named where the library is explained.
+  if (shape.fan) return "addShape";
   if (shape.groupedShapes?.length) {
     if (shape.groupOperation === "bundle") return "bundling";
     // A loft between two sketches is explained next to the hull and the cookie cutter.
@@ -238,6 +264,8 @@ export function guideSectionForShape(shape: GuideShape): GuideSection | undefine
       return "loft";
     case "vase":
       return "vase";
+    case "patties":
+      return "patties";
     case "honeycomb":
       // No longer a shape of its own: the hole pattern tool took its place (#223).
       return "holePattern";
@@ -253,6 +281,8 @@ export function guideSectionForShape(shape: GuideShape): GuideSection | undefine
       return "screwBoss";
     case "snapFit":
       return "snapFit";
+    case "latch":
+      return "latch";
     case "rib":
       return "ribs";
     case "teardrop":
@@ -274,39 +304,5 @@ export function guideSectionForShape(shape: GuideShape): GuideSection | undefine
 /** Which chapter explains a shape - the one its question mark opens. */
 export function guideChapterForShape(shape: GuideShape): GuideChapter {
   // The chapter always matches the section the question mark jumps to.
-  const section = guideSectionForShape(shape);
-  if (section) return GUIDE_SECTIONS[section].chapter;
-  if (shape.groupedShapes?.length) return "solids";
-  switch (shape.kind) {
-    case "text":
-      return "text";
-    case "thread":
-    case "spring":
-    case "gear":
-    case "hirth":
-    case "pulley":
-    case "bentTube":
-    case "loft":
-    case "gridfinity":
-    case "hinge":
-    case "knurl":
-    case "dovetail":
-    case "screwBoss":
-    case "snapFit":
-    case "rib":
-    case "teardrop":
-    case "port":
-    case "counterbore":
-    case "countersink":
-    case "doubleCountersink":
-    case "finishingWasher":
-      return "threads";
-    case "ruler":
-      return "measuring";
-    case "sketch":
-    case "scribble":
-      return "sketches";
-    default:
-      return "shapes";
-  }
+  return GUIDE_SECTIONS[guideSectionForShape(shape)].chapter;
 }

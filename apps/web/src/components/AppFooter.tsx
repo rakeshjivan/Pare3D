@@ -5,6 +5,7 @@ import { openFeedback } from "@/lib/feedback";
 
 import { Heart, Sparkles } from "lucide-react";
 import { useEffect, useState, type ReactNode } from "react";
+import { guideHref } from "@/lib/guideLinks";
 import { LANGUAGE_INFO, t, type Language } from "@/lib/i18n";
 import { useLanguage } from "@/lib/useLanguage";
 import { PARE_BUILD } from "@/lib/pareUpdate";
@@ -16,6 +17,7 @@ import { TabletHint } from "@/components/TabletHint";
 import { PenHoverTips } from "@/components/PenHoverTips";
 import { SupportNudge } from "@/components/SupportNudge";
 import { supportCardEnabled, supportLink, type SupportSettings } from "@/lib/supportLink";
+import { runsOnThisComputer } from "@/lib/appUpdate";
 
 export { SOURCE_CODE_URL };
 
@@ -89,10 +91,6 @@ function joinWithDots(items: ReactNode[]) {
     );
 }
 
-// The anchor of the Windows quickstart section, which also explains updating.
-function updateStepsUrl(language: Language) {
-  return `${readmeUrl(language)}#${LANGUAGE_INFO[language].quickstartAnchor}`;
-}
 
 /**
  * Dieselbe Zeile auf der Startseite und unter dem Arbeitsbereich. Im Editor
@@ -126,11 +124,11 @@ export function AppFooter({
   // exported page cannot know where it will be opened.
   const [runsLocally, setRunsLocally] = useState(false);
   useEffect(() => {
-    setRunsLocally(["localhost", "127.0.0.1", "[::1]"].includes(window.location.hostname));
+    setRunsLocally(runsOnThisComputer());
   }, []);
 
   // Trimmed build: the user guide and, as the AGPL asks, a link to the source.
-  void sponsor; void update; void runsLocally; void onBugReport; void communityUrl; void legalLinks; void updateStepsUrl;
+  void sponsor; void update; void runsLocally; void onBugReport; void communityUrl; void legalLinks;
   return (
     <>
     {variant === "editor" ? <PenHoverTips /> : null}

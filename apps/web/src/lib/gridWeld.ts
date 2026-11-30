@@ -20,10 +20,7 @@ export function weldOnGrid(vertices: ReadonlyArray<ArrayLike<number>>, step: num
   return weldGrid(grid, total);
 }
 
-/**
- * The same for corners kept flat, x y z one after the other (an imported mesh's `positions`): no
- * array per corner is built, which on a scan of a few hundred thousand triangles was most of the time.
- */
+/** weldOnGrid for corners that lie one after the other in one list (x, y, z, x, y, z, ...): nothing is made per corner. */
 export function weldFlatOnGrid(positions: ArrayLike<number>, step: number) {
   const total = Math.floor(positions.length / 3);
   const grid = new Float64Array(total * 3);

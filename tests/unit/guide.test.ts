@@ -84,7 +84,7 @@ describe("guide markdown", () => {
       ["## First step", "", "- one", "- two", "  continued", "", "1. a", "2. b", "", "| A | B |", "| - | - |", "| 1 | 2 |", "", "> **Tip:** careful", "", "![Caption](shot:some-picture)"].join("\n"),
       context,
     );
-    expect(headings).toEqual([{ id: "first-step", text: "First step" }]);
+    expect(headings).toEqual([{ id: "first-step", text: "First step", children: [] }]);
     expect(html).toContain('<h2 id="first-step">');
     expect(html).toContain("<ul><li>one</li><li>two continued</li></ul>");
     expect(html).toContain("<ol><li>a</li><li>b</li></ol>");
@@ -199,13 +199,25 @@ describe("guide content", () => {
     const groups = await readShortcutGroups();
     expect(groups.length).toBeGreaterThan(6);
     expect(groups.flatMap((group: { entries: unknown[] }) => group.entries).length).toBeGreaterThan(30);
+    // Groups named by a tool's own key, and a combo that is a bracket: both were lost, the split and paint keys
+    // landed in the table before them and the brush size in none.
+    const titles = groups.map((group: { title: string }) => group.title);
+    expect(titles).toContain("editor.tool.split");
+    expect(titles).toContain("paint.title");
+    const paint = groups.find((group: { title: string }) => group.title === "paint.title");
+    expect(paint.entries).toContainEqual({ combos: ["[", "]", "Ctrl+Wheel"], label: "shortcuts.paintBrushSize" });
+    // Every group in the program is one here: no title is read that is not a group's.
+    const source = readFileSync(join(root, "apps", "web", "src", "components", "workplane", "ShortcutsModal.tsx"), "utf8");
+    expect(groups.length).toBe((source.match(/shortcuts: \[/g) ?? []).length);
   });
 
   it("has a chapter behind every question mark in the program", async () => {
     for (const language of LANGUAGES) {
       const slugs = new Set((await readChapters(language)).map((chapter: { slug: string }) => chapter.slug));
-      for (const [name, files] of Object.entries(GUIDE_CHAPTERS)) {
-        expect(slugs.has(files[language]), `${language}: ${name} -> ${files[language]}`).toBe(true);
+      for (const [name, files] of Object.entries(GUIDE_CHAPTERS) as Array<[string, Partial<Record<string, string>>]>) {
+        // A chapter the language has not written yet shows the English one.
+        if (!(language in files)) continue;
+        expect(slugs.has(files[language]!), `${language}: ${name} -> ${files[language]}`).toBe(true);
       }
     }
   });
@@ -214,7 +226,8 @@ describe("guide content", () => {
     for (const language of LANGUAGES) {
       const directory = join(root, "docs", "guide", language);
       for (const [name, section] of Object.entries(GUIDE_SECTIONS)) {
-        const file = readdirSync(directory).find((entry) => entry.endsWith(`-${GUIDE_CHAPTERS[section.chapter][language]}.md`));
+        if (!(language in GUIDE_CHAPTERS[section.chapter])) continue;
+        const file = readdirSync(directory).find((entry) => entry.endsWith(`-${(GUIDE_CHAPTERS[section.chapter] as Record<string, string>)[language]}.md`));
         expect(file, `${language}: ${name}`).toBeTruthy();
         const ids = readFileSync(join(directory, file!), "utf8").split(/\r?\n/).filter((line) => /^#{2,3} /.test(line)).map((line) => slugify(line.replace(/^#{2,3} /, "").trim()));
         expect(ids, `${language}: ${name}`).toContain(section[language]);

@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { buildImportedMeshGeometry } from "@/lib/importedMeshDisplay";
 import { importedShapeFromStl } from "@/lib/stlImport";
 
 function boxStl(width: number, ySize: number, zSize: number, name = "box") {

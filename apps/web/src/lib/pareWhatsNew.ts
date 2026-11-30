@@ -4,6 +4,17 @@
  */
 export const WHATS_NEW: ReadonlyArray<{ build: number; items: readonly string[] }> = [
   {
+    build: 138,
+    items: [
+      "Pare 3D is now on layerling 1.184, with everything Pare adds kept on top.",
+      "New shapes: Patties, a pattern plate for stencils, stamps, clay mats, trivets and vents, and a Latch, a clip catch for any box or lid.",
+      "Lids and shells: flush bases, ledges with sloped undersides, labels cut into the lid, and dividers as a tray you can take out.",
+      "Vases get a Vase mode switch and a Show as printed view.",
+      "Build plates can be laid out several to a row, and a part can take its current turn as zero.",
+      "The AI looks up each shape's settings before using them, so fewer steps fail, and the guide has a new Frequent questions chapter.",
+    ],
+  },
+  {
     build: 137,
     items: [
       "Gemini in the AI panel now runs through Google's Antigravity CLI: Google stopped Gemini CLI for personal Google accounts on 18 June 2026. The panel shows how to install it and sign in once.",
