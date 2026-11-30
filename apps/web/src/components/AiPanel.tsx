@@ -344,8 +344,8 @@ export function AiPanel() {
       <div className="ai-setup">
         <p>{status.gemini.installed ? t("ai.geminiSignIn") : t("ai.geminiInstall")}</p>
         <ol>
-          {!status.gemini.installed ? <li>{t("ai.geminiStep1")} <code>brew install gemini-cli</code></li> : null}
-          <li>{t("ai.geminiStep2")} <code>gemini</code></li>
+          {!status.gemini.installed ? <li>{t("ai.geminiStep1")} <code>curl -fsSL https://antigravity.google/cli/install.sh | bash</code></li> : null}
+          <li>{t("ai.geminiStep2")} <code>agy</code></li>
           <li>{t("ai.geminiStep3")}</li>
         </ol>
         <button type="button" className="ai-small-button" onClick={() => void refresh()}>{t("ai.checkAgain")}</button>

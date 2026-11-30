@@ -4,6 +4,12 @@
  */
 export const WHATS_NEW: ReadonlyArray<{ build: number; items: readonly string[] }> = [
   {
+    build: 137,
+    items: [
+      "Gemini in the AI panel now runs through Google's Antigravity CLI: Google stopped Gemini CLI for personal Google accounts on 18 June 2026. The panel shows how to install it and sign in once.",
+    ],
+  },
+  {
     build: 136,
     items: [
       "Mesh from a picture at the most detail your Mac can take: with Xcode's Metal add-ons and 32 GB of memory or more it uses TRELLIS.2's 1024 setting (about 8 minutes) and keeps up to 600,000 triangles.",

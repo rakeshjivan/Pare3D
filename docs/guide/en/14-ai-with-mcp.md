@@ -14,7 +14,7 @@ The Pare 3D app for Mac, Windows and Linux (build 127 or later) has AI design bu
 The switch beside the AI button chooses the engine:
 
 - **ChatGPT** runs on your own ChatGPT plan (Plus or Pro). Click **Continue with ChatGPT** in the AI panel; the sign-in opens in your browser, and Pare 3D never sees your password. The sign-in is kept in Pare 3D's own folder on your computer, readable only by you. Its use counts against your plan's usage, not from API credits. Sign out with the button beside your email in the panel.
-- **Gemini** runs through Google's free Gemini CLI. Install it once (`brew install gemini-cli` on a Mac, or `npm install -g @google/gemini-cli`), start `gemini` in Terminal, choose **Sign in with Google**, and quit it with `/quit`. Pare 3D then uses it with your Google account.
+- **Gemini** runs through Google's Antigravity CLI, signed in with your Google account (its free plan has weekly limits). Google stopped Gemini CLI for personal accounts on 18 June 2026. Install it once (`curl -fsSL https://antigravity.google/cli/install.sh | bash` in Terminal), reopen Terminal, start `agy`, sign in with Google, and quit it with `/quit`.
 
 To turn a picture into a detailed mesh, free and on your own Mac, drop a photo on the AI panel and choose **Mesh**. Pare 3D uses TRELLIS.2, Microsoft's open image-to-3D model, through its Apple Silicon version (trellis-silicon). It needs an Apple Silicon Mac with 24 GB of memory or more and a free Hugging Face account; **Set up free mesh making on this Mac** in the panel lists the steps. A mesh takes about 2–3 minutes (the first one also downloads about 15 GB). What you type with the picture, such as "500 mm tall", goes to the AI once the mesh is in your design. A photo with a plain background works best.
 

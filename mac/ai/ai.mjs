@@ -605,41 +605,45 @@ function searchPath() {
   return [...new Set([...(process.env.PATH || "").split(platform() === "win32" ? ";" : ":"), ...extra])].filter(Boolean);
 }
 
+// Build 137: Google stopped Gemini CLI for personal Google accounts on 18 June 2026; its successor is
+// Antigravity CLI (agy), signed in once with the same Google account (free plan with weekly limits). It reads
+// MCP servers from the workspace's .agents/mcp_config.json and its instructions from AGENTS.md / GEMINI.md;
+// -p runs one prompt and exits, --dangerously-skip-permissions lets it use Pare's tools without asking.
 function findGemini() {
-  const names = platform() === "win32" ? ["gemini.cmd", "gemini.exe", "gemini"] : ["gemini"];
-  for (const folder of searchPath()) for (const name of names) if (existsSync(join(folder, name))) return join(folder, name);
+  const home = homedir();
+  const names = platform() === "win32" ? ["agy.exe", "agy.cmd", "agy"] : ["agy"];
+  const folders = [join(home, ".local", "bin"), join(process.env.LOCALAPPDATA || join(home, "AppData", "Local"), "agy", "bin"), ...searchPath()];
+  for (const folder of folders) for (const name of names) if (existsSync(join(folder, name))) return join(folder, name);
   return null;
 }
 
-const geminiSignedIn = () => existsSync(join(homedir(), ".gemini", "oauth_creds.json")) || Boolean(process.env.GEMINI_API_KEY);
+// agy keeps its sign-in in the system keychain, which Pare cannot look into: count it as signed in once its
+// own folder exists (it is made on first start), and report a sign-in error from the run itself.
+const geminiSignedIn = () => existsSync(join(homedir(), ".gemini", "antigravity-cli")) || Boolean(process.env.GEMINI_API_KEY);
 
 async function geminiWorkspace() {
   const folder = join(dataDir, "gemini");
   const { serverPath } = await editorTools();
-  await mkdir(join(folder, ".gemini"), { recursive: true });
-  // Only Pare's tools: no shell, no file writing, no web (--yolo approves every tool call).
-  const blocked = ["run_shell_command", "write_file", "replace", "edit", "web_fetch", "google_web_search", "save_memory"];
-  await writeFile(join(folder, ".gemini", "settings.json"), JSON.stringify({
-    excludeTools: blocked,
-    tools: { exclude: blocked },
+  await mkdir(join(folder, ".agents"), { recursive: true });
+  await writeFile(join(folder, ".agents", "mcp_config.json"), JSON.stringify({
     mcpServers: {
       pare3d: {
         command: process.execPath,
         args: [serverPath],
         env: { LAYERLING_URL: `http://127.0.0.1:${serverPort}`, LAYERLING_MCP_OPEN_EDITOR: "0" },
-        trust: true,
-        timeout: 120_000,
       },
     },
   }, null, 2));
-  await writeFile(join(folder, "GEMINI.md"), `${INSTRUCTIONS}\n\nThe editor's tools are the pare3d MCP server's tools (names starting layerling_). There is exactly one editor open; you do not need layerling_list_editors or layerling_open_editor. Do not write files or run shell commands: only use the pare3d tools.\n`);
+  const rules = `${INSTRUCTIONS}\n\nThe editor's tools are the pare3d MCP server's tools (names starting layerling_). There is exactly one editor open; you do not need layerling_list_editors or layerling_open_editor. Do not write or change files and do not run shell commands: only read the picture file named in the request, if there is one, and use the pare3d tools.\n`;
+  await writeFile(join(folder, "AGENTS.md"), rules);
+  await writeFile(join(folder, "GEMINI.md"), rules);
   return folder;
 }
 
 async function runGemini(job, { prompt, history = [], image }) {
-  const gemini = findGemini();
-  if (!gemini) throw new Error("Gemini CLI is not installed. See Gemini in the AI panel for how to set it up.");
-  if (!geminiSignedIn()) throw new Error("Sign in to Gemini CLI once first: open Terminal, type gemini, and choose Sign in with Google.");
+  const agy = findGemini();
+  if (!agy) throw new Error("Antigravity CLI (Google's tool for Gemini) is not installed. See Gemini in the AI panel for how to set it up.");
+  if (!geminiSignedIn()) throw new Error("Sign in to Antigravity CLI once first: open Terminal, type agy, and sign in with your Google account.");
   const folder = await geminiWorkspace();
   const earlier = history.slice(-8).map((turn) => `${turn.role === "assistant" ? "You" : "Me"}: ${clip(String(turn.text || ""), 800)}`).join("\n");
   let request = prompt;
@@ -647,11 +651,11 @@ async function runGemini(job, { prompt, history = [], image }) {
     const [, type, data] = /^data:image\/(png|jpeg|webp);base64,(.+)$/.exec(image) ?? [];
     const name = `picture.${type === "jpeg" ? "jpg" : type}`;
     await writeFile(join(folder, name), Buffer.from(data, "base64"));
-    request = `${prompt}\n\nThe picture: @${name}`;
+    request = `${prompt}\n\nThe picture is the file ${name} in this folder (@${name}); look at it first.`;
   }
   const fullPrompt = earlier ? `Our conversation so far:\n${earlier}\n\nNow: ${request}` : request;
   await new Promise((resolve, reject) => {
-    const child = spawn(gemini, ["-p", fullPrompt, "--yolo"], {
+    const child = spawn(agy, ["-p", fullPrompt, "--dangerously-skip-permissions"], {
       cwd: folder,
       env: { ...process.env, PATH: searchPath().join(platform() === "win32" ? ";" : ":"), NO_COLOR: "1" },
       stdio: ["ignore", "pipe", "pipe"],
@@ -660,24 +664,29 @@ async function runGemini(job, { prompt, history = [], image }) {
     job.stop = () => child.kill();
     let output = "";
     let errors = "";
-    child.stdout.on("data", (chunk) => {
-      output += chunk.toString("utf8");
-    });
-    child.stderr.on("data", (chunk) => {
-      const text = chunk.toString("utf8");
-      errors += text;
+    const watch = (text) => {
       for (const line of text.split("\n")) {
         const tool = line.match(/layerling_(\w+)/);
         if (tool) note(job, "tool", toolWords(`layerling_${tool[1]}`, {}));
       }
+    };
+    child.stdout.on("data", (chunk) => {
+      const text = chunk.toString("utf8");
+      output += text;
+      watch(text);
+    });
+    child.stderr.on("data", (chunk) => {
+      const text = chunk.toString("utf8");
+      errors += text;
+      watch(text);
     });
     child.on("error", reject);
     child.on("close", (code) => {
       if (code === 0) {
         job.answer = output.trim() || "Done.";
         resolve();
-      } else if (/auth|login|credential|sign in/i.test(errors)) reject(new Error("Gemini needs you to sign in again: open Terminal, type gemini, and choose Sign in with Google."));
-      else if (/quota|429|rate/i.test(errors)) reject(new Error("Gemini's daily allowance is used up. Try again tomorrow, or switch to ChatGPT."));
+      } else if (/auth|login|credential|sign in|sign-in/i.test(errors)) reject(new Error("Gemini needs you to sign in again: open Terminal, type agy, and sign in with your Google account."));
+      else if (/quota|429|rate limit|limit reached/i.test(errors)) reject(new Error("Gemini's allowance on your Google plan is used up for now. Try again later, or switch to ChatGPT."));
       else reject(new Error(clip(errors.trim().split("\n").filter(Boolean).pop() || `Gemini stopped (${code}).`, 300)));
     });
   });
