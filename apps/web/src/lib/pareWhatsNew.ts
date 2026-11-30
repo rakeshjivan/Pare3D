@@ -4,6 +4,10 @@
  */
 export const WHATS_NEW: ReadonlyArray<{ build: number; items: readonly string[] }> = [
   {
+    build: 140,
+    items: ["With one free mesh maker set up, the picture now shows a link to set up the other too."],
+  },
+  {
     build: 139,
     items: [
       "A second free mesh maker: Tencent's Hunyuan3D 2.1 now runs on your Mac next to TRELLIS.2. With both set up, pick one beside the picture and try the other on the same picture.",

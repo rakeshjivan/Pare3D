@@ -909,6 +909,7 @@ export const MESSAGES_EN = {
   "ai.meshMakerTrellis": "TRELLIS.2",
   "ai.meshMakerHunyuan": "Hunyuan3D",
   "ai.meshMakerReady": "{name} is ready.",
+  "ai.meshSetupOther": "Set up {name} too",
   "ai.hunyuanSetupIntro": "Tencent's open Hunyuan3D 2.1 model, shape only, through its Apple Silicon version. Its surfaces often come out smoother. It needs an Apple Silicon Mac with 24 GB of memory or more and about 20 GB of disk, but no Xcode. A mesh takes about 5 to 10 minutes. Tencent's licence covers use outside the EU, the UK and South Korea.",
   "ai.hunyuanSetupStep1": "Open Terminal and paste these lines. The last two download the model, about 15 GB, so they take a while; if Hugging Face asks you to sign in, run hf auth login and paste them again.",
   "ai.hunyuanSetupStep2": "Click Check again. The first mesh also downloads two small helper models.",

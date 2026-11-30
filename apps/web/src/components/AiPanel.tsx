@@ -515,6 +515,14 @@ export function AiPanel() {
                     </select>
                   ) : null}
                   {pictureMode === "mesh" ? t("ai.pictureMeshReady") : t("ai.pictureReady")}
+                  {pictureMode === "mesh" && status?.meshMaker?.makers && !(status.meshMaker.makers.trellis && status.meshMaker.makers.hunyuan) ? (
+                    <>
+                      {" "}
+                      <button type="button" className="ai-link-button" onClick={() => setMeshSetupOpen(true)}>
+                        {t("ai.meshSetupOther", { name: t(status.meshMaker.makers.trellis ? "ai.meshMakerHunyuan" : "ai.meshMakerTrellis") })}
+                      </button>
+                    </>
+                  ) : null}
                 </span>
               )}
             </span>
