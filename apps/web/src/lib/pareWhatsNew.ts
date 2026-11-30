@@ -4,6 +4,13 @@
  */
 export const WHATS_NEW: ReadonlyArray<{ build: number; items: readonly string[] }> = [
   {
+    build: 139,
+    items: [
+      "A second free mesh maker: Tencent's Hunyuan3D 2.1 now runs on your Mac next to TRELLIS.2. With both set up, pick one beside the picture and try the other on the same picture.",
+      "Set up free mesh making in the AI panel lists the Terminal lines for each; Hunyuan3D needs no Xcode.",
+    ],
+  },
+  {
     build: 138,
     items: [
       "Pare 3D is now on layerling 1.184, with everything Pare adds kept on top.",

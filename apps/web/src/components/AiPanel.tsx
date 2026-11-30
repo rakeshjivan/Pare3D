@@ -11,6 +11,7 @@ import { t } from "@/lib/i18n";
 import {
   AI_ENGINE_EVENT,
   AI_MODEL_KEY,
+  MESH_MAKER_KEY,
   aiJob,
   aiModels,
   aiStatus,
@@ -29,6 +30,7 @@ import {
   type AiEngine,
   type AiModel,
   type AiStatus,
+  type MeshMaker,
 } from "@/lib/pareAi";
 
 type Turn = { role: "user" | "assistant"; text: string; steps?: string[]; error?: boolean; image?: string };
@@ -108,6 +110,7 @@ export function AiPanel() {
   // Build 129: what a picture becomes - a mesh made on this Mac, or a model the AI builds from shapes.
   const [pictureMode, setPictureMode] = useState<"mesh" | "shapes">("mesh");
   const [meshSetupOpen, setMeshSetupOpen] = useState(false);
+  const [meshMaker, setMeshMaker] = useState<MeshMaker>("trellis");
   const jobKindRef = useRef<{ kind: "ai" | "mesh"; followUp: string }>({ kind: "ai", followUp: "" });
   const fileRef = useRef<HTMLInputElement | null>(null);
   const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
@@ -120,6 +123,7 @@ export function AiPanel() {
     setEngine(readAiEngine());
     try {
       setModel(window.localStorage.getItem(AI_MODEL_KEY) || "");
+      if (window.localStorage.getItem(MESH_MAKER_KEY) === "hunyuan") setMeshMaker("hunyuan");
     } catch {
       setModel("");
     }
@@ -241,7 +245,9 @@ export function AiPanel() {
       setPrompt("");
       setPicture("");
       try {
-        const { id } = await startMeshRun(image);
+        const makers = status.meshMaker?.makers;
+        // The one picked when both are ready; otherwise whichever is (the server picks it).
+        const { id } = await startMeshRun(image, makers?.trellis && makers.hunyuan ? meshMaker : undefined);
         jobKindRef.current = { kind: "mesh", followUp: status.chatgpt.signedIn || engine === "gemini" ? prompt.trim() : "" };
         setJobId(id);
       } catch (error) {
@@ -423,7 +429,8 @@ export function AiPanel() {
       <div className="ai-conversation" ref={listRef}>
         {meshSetupOpen ? (
           <div className="ai-setup">
-            <p><strong>{t("ai.meshSetupTitle")}</strong> {t("ai.meshSetupIntro")}</p>
+            <p><strong>{t("ai.meshSetupTitle")}</strong> {t("ai.meshSetupChoice")}</p>
+            <p><strong>{t("ai.meshMakerTrellis")}</strong> {t("ai.meshSetupIntro")}</p>
             <ol>
               <li>{t("ai.meshSetupStep1")} <a href="https://huggingface.co/facebook/dinov3-vitl16-pretrain-lvd1689m" target="_blank" rel="noreferrer">huggingface.co/facebook/dinov3-vitl16-pretrain-lvd1689m</a></li>
               <li>{t("ai.meshSetupStep2")}
@@ -431,11 +438,19 @@ export function AiPanel() {
               </li>
               <li>{t("ai.meshSetupStep3")}</li>
             </ol>
+            {status?.meshMaker?.makers?.trellis ? <p className="ai-ok">{t("ai.meshMakerReady", { name: t("ai.meshMakerTrellis") })}</p> : null}
+            <p><strong>{t("ai.meshMakerHunyuan")}</strong> {t("ai.hunyuanSetupIntro")}</p>
+            <ol>
+              <li>{t("ai.hunyuanSetupStep1")}
+                <pre>{"curl -LsSf https://astral.sh/uv/install.sh | sh\nsource $HOME/.local/bin/env\ncd ~ && git clone https://github.com/VladimirTalyzin/hunyuan3d-2.1-mac.git && cd hunyuan3d-2.1-mac\ngit clone --depth 1 https://github.com/Tencent-Hunyuan/Hunyuan3D-2.1.git\nuv venv venv --python 3.11 && source venv/bin/activate\nuv pip install torch torchvision\nuv pip install -r requirements_mac.txt\nhf download tencent/Hunyuan3D-2.1 --local-dir weights/Hunyuan3D-2.1 --include \"hunyuan3d-dit-v2-1/*\"\nhf download tencent/Hunyuan3D-2.1 --local-dir weights/Hunyuan3D-2.1 --include \"hunyuan3d-vae-v2-1/*\""}</pre>
+              </li>
+              <li>{t("ai.hunyuanSetupStep2")}</li>
+            </ol>
+            {status?.meshMaker?.makers?.hunyuan ? <p className="ai-ok">{t("ai.meshMakerReady", { name: t("ai.meshMakerHunyuan") })}</p> : null}
             <div className="ai-setup-actions">
               <button type="button" className="ai-small-button" onClick={() => void refresh()}>{t("ai.checkAgain")}</button>
               <button type="button" className="ai-small-button" onClick={() => setMeshSetupOpen(false)}>{t("ai.close")}</button>
             </div>
-            {status?.meshMaker?.installed ? <p className="ai-ok">{t("ai.meshSetupDone")}</p> : null}
           </div>
         ) : null}
         {setup}
@@ -478,7 +493,29 @@ export function AiPanel() {
               {pictureMode === "mesh" && !status?.meshMaker?.installed ? (
                 <button type="button" className="ai-link-button" onClick={() => setMeshSetupOpen(true)}>{t("ai.meshSetupLink")}</button>
               ) : (
-                <span>{pictureMode === "mesh" ? t("ai.pictureMeshReady") : t("ai.pictureReady")}</span>
+                <span>
+                  {pictureMode === "mesh" && status?.meshMaker?.makers?.trellis && status.meshMaker.makers.hunyuan ? (
+                    <select
+                      className="ai-mesh-maker"
+                      aria-label={t("ai.meshMaker")}
+                      title={t("ai.meshMakerHint")}
+                      value={meshMaker}
+                      onChange={(event) => {
+                        const next = event.target.value === "hunyuan" ? "hunyuan" : "trellis";
+                        setMeshMaker(next);
+                        try {
+                          window.localStorage.setItem(MESH_MAKER_KEY, next);
+                        } catch {
+                          // Storage off: the choice lasts this session.
+                        }
+                      }}
+                    >
+                      <option value="trellis">{t("ai.meshMakerTrellis")}</option>
+                      <option value="hunyuan">{t("ai.meshMakerHunyuan")}</option>
+                    </select>
+                  ) : null}
+                  {pictureMode === "mesh" ? t("ai.pictureMeshReady") : t("ai.pictureReady")}
+                </span>
               )}
             </span>
             <button type="button" className="ai-icon-button" aria-label={t("ai.pictureRemove")} title={t("ai.pictureRemove")} onClick={() => setPicture("")}>

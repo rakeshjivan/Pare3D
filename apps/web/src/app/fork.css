@@ -2873,6 +2873,7 @@ html[data-theme="dark"] .ai-picture { border-color: var(--pare-dark-border); col
 
 /* Build 129: mesh or shapes for a picture, and the mesh-making setup. */
 .ai-picture-text { flex: 1; display: flex; flex-direction: column; gap: 4px; }
+.ai-mesh-maker { margin-right: 6px; padding: 1px 4px; border: 1px solid var(--border); border-radius: 6px; background: transparent; color: inherit; font: inherit; font-size: 12px; }
 .ai-picture-modes { display: inline-flex; align-self: flex-start; padding: 2px; border: 1px solid var(--border, #d8dde3); border-radius: 7px; background: var(--surface-muted, #f2f4f7); }
 .ai-picture-modes button { padding: 2px 8px; border: 0; border-radius: 5px; background: transparent; color: var(--text-muted, #5d6670); font: 600 11.5px var(--font-ui); cursor: pointer; }
 .ai-picture-modes button.is-active { background: var(--surface, #fff); color: var(--text, #1d2329); box-shadow: 0 1px 2px rgba(20, 30, 45, 0.14); }

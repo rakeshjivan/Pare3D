@@ -10,7 +10,7 @@ export type AiStatus = {
   /** Build 128 on: what the AI code running in the app's server can do (absent before). */
   features?: string[];
   /** Build 129: TRELLIS.2 on this computer, for a mesh from a picture. */
-  meshMaker?: { installed: boolean; huggingFace: boolean };
+  meshMaker?: { installed: boolean; huggingFace: boolean; /** Build 139: which makers are ready. */ makers?: { trellis: boolean; hunyuan: boolean } };
   editors: number;
   chatgpt: { signedIn: boolean; email: string; signingIn: boolean; error: string };
   gemini: { installed: boolean; signedIn: boolean };
@@ -27,6 +27,7 @@ export type AiModel = { id: string; name: string };
 
 export const AI_ENGINE_KEY = "pare.aiEngine";
 export const AI_MODEL_KEY = "pare.aiModel";
+export const MESH_MAKER_KEY = "pare3d.ai.meshMaker";
 export const AI_ENGINE_EVENT = "pare3d:ai-engine";
 export const OPEN_AI_EVENT = "pare3d:open-ai";
 /** Build 129: files for the editor to import as usual (detail: { files: File[] }). */
@@ -78,7 +79,9 @@ export const signInChatgpt = () => post<{ ok: boolean }>("/chatgpt/signin");
 export const signOutChatgpt = () => post<{ ok: boolean; revoked: boolean }>("/chatgpt/signout");
 export const startAiRun = (body: { engine: AiEngine; prompt: string; history: { role: "user" | "assistant"; text: string }[]; model?: string; image?: string }) =>
   post<{ id: string }>("/run", body);
-export const startMeshRun = (image: string) => post<{ id: string }>("/mesh", { image });
+/** Build 139: the two free mesh makers on this Mac. */
+export type MeshMaker = "trellis" | "hunyuan";
+export const startMeshRun = (image: string, maker?: MeshMaker) => post<{ id: string }>("/mesh", maker ? { image, maker } : { image });
 
 /** The mesh a finished picture-to-mesh request made, as a file to import. */
 export async function meshFile(id: string): Promise<File> {

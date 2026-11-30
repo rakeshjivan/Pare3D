@@ -724,6 +724,30 @@ function findTrellis() {
   return null;
 }
 
+// Build 139: Tencent's Hunyuan3D 2.1 (shape only), the second free mesh maker, through the Apple Silicon
+// version github.com/VladimirTalyzin/hunyuan3d-2.1-mac (MIT wrapper; model under the Tencent Hunyuan 3D 2.1
+// Community License), which the person installs once. Pare's own hunyuan.py runs it with that install's
+// Python; the weights (about 15 GB) stay where the person downloaded them.
+function findHunyuan() {
+  const home = homedir();
+  const names = ["hunyuan3d-2.1-mac", "Hunyuan3D-2.1-mac"];
+  for (const base of [home, join(home, "Documents"), join(home, "Developer"), join(home, "Projects")]) {
+    for (const name of names) {
+      const folder = join(base, name);
+      const python = join(folder, "venv", "bin", "python");
+      if (existsSync(python) && existsSync(join(folder, "backend.py")) && existsSync(join(folder, "Hunyuan3D-2.1", "hy3dshape"))) {
+        return { folder, python, weights: existsSync(join(folder, "weights", "Hunyuan3D-2.1", "hunyuan3d-dit-v2-1")) };
+      }
+    }
+  }
+  return null;
+}
+
+const meshMakers = () => {
+  const hunyuan = findHunyuan();
+  return { trellis: Boolean(findTrellis()), hunyuan: Boolean(hunyuan?.weights) };
+};
+
 const huggingFaceSignedIn = () =>
   Boolean(process.env.HF_TOKEN) || existsSync(join(process.env.HF_HOME || join(homedir(), ".cache", "huggingface"), "token"));
 
@@ -736,15 +760,95 @@ const MESH_STEPS = [
   [/export|glb|bak/i, "Saving the mesh"],
 ];
 
-async function runMesh(job, { image }) {
-  const bin = findTrellis();
-  if (!bin) throw new Error("Mesh making is not set up on this Mac yet. See Set up in the AI panel.");
+async function savePicture(job, image) {
   const [, type, data] = /^data:image\/(png|jpeg|webp);base64,(.+)$/.exec(image) ?? [];
   if (!data) throw new Error("The picture could not be read.");
   const folder = join(dataDir, "mesh", job.id);
   await mkdir(folder, { recursive: true });
   const input = join(folder, `picture.${type === "jpeg" ? "jpg" : type}`);
   await writeFile(input, Buffer.from(data, "base64"));
+  return { folder, input };
+}
+
+// Which maker makes this mesh: the one asked for when it is installed, else whichever is.
+function pickMaker(asked) {
+  const makers = meshMakers();
+  if (asked === "hunyuan" && makers.hunyuan) return "hunyuan";
+  if (asked === "trellis" && makers.trellis) return "trellis";
+  return makers.trellis ? "trellis" : makers.hunyuan ? "hunyuan" : null;
+}
+
+async function runMesh(job, { image, maker }) {
+  const chosen = pickMaker(maker);
+  if (!chosen) throw new Error("Mesh making is not set up on this Mac yet. See Set up in the AI panel.");
+  job.maker = chosen;
+  if (chosen === "hunyuan") await runHunyuan(job, { image });
+  else await runTrellis(job, { image });
+  await closeMesh(job, job.python);
+  job.answer = job.maker === "hunyuan" || job.metal
+    ? "The mesh is in your design. Tell me how big it should be, or what to change."
+    : "The mesh is in your design, closed by Pare. For cleaner, more detailed meshes, install Xcode so TRELLIS.2 can do its own clean-up (Set up in the AI panel). Tell me how big it should be, or what to change.";
+}
+
+const HUNYUAN_STEPS = [
+  [/\[pare\] Separating/, "Separating the object from its background"],
+  [/\[pare\] Loading|Downloading|download/i, "Loading the model"],
+  [/\[pare\] Shaping|Diffusion Sampling/, "Shaping the mesh"],
+  [/Volume Decoding|marching|surface/i, "Building the mesh"],
+  [/\[pare\] Saving/, "Saving the mesh"],
+];
+
+async function runHunyuan(job, { image }) {
+  const install = findHunyuan();
+  if (!install?.weights) throw new Error("Hunyuan3D is not set up on this Mac yet. See Set up in the AI panel.");
+  const { folder, input } = await savePicture(job, image);
+  note(job, "tool", "Starting Hunyuan3D on this Mac");
+  job.python = install.python;
+  const output = join(folder, "model.glb");
+  // Detail by memory: 30 steps (the Apple Silicon version's measured setting; Tencent's default is 50) with
+  // a 256 grid from 32 GB, 192 below. The grid sets how fine the surface is; the steps, how well it fits.
+  const octree = totalmem() >= 32 * 1024 ** 3 ? "256" : "192";
+  let lastStep = "";
+  let errors = "";
+  const log = [];
+  await new Promise((resolve, reject) => {
+    const child = spawn(install.python, [join(here, "hunyuan.py"), "--project", install.folder, "--input", input, "--output", output, "--steps", "30", "--octree", octree], {
+      cwd: install.folder,
+      env: { ...process.env, PATH: searchPath().join(":"), PYTORCH_ENABLE_MPS_FALLBACK: "1", PYTORCH_MPS_HIGH_WATERMARK_RATIO: "0.0", TOKENIZERS_PARALLELISM: "false", NO_COLOR: "1", PYTHONUNBUFFERED: "1" },
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    job.stop = () => child.kill();
+    const watch = (chunk) => {
+      const text = chunk.toString("utf8");
+      errors = (errors + text).slice(-4000);
+      log.push(text);
+      for (const line of text.split(/[\r\n]+/)) {
+        const step = HUNYUAN_STEPS.find(([pattern]) => pattern.test(line))?.[1];
+        if (step && step !== lastStep) {
+          lastStep = step;
+          note(job, "tool", step);
+        }
+      }
+    };
+    child.stdout.on("data", watch);
+    child.stderr.on("data", watch);
+    child.on("error", reject);
+    child.on("close", (code) => {
+      void writeFile(join(folder, "log.txt"), log.join("")).catch(() => undefined);
+      if (code === 0 && existsSync(output)) resolve();
+      else if (/out of memory|Killed/i.test(errors) || code === 137 || code === null) reject(new Error("This Mac ran out of memory making the mesh. Close other apps and try again."));
+      else if (/No module named/i.test(errors)) reject(new Error(`Hunyuan3D's install is missing a part: ${clip(errors.split("\n").reverse().find((line) => /No module named/i.test(line))?.trim() ?? "", 160)}. Run its setup lines again (Set up in the AI panel).`));
+      else reject(new Error(clip(errors.trim().split("\n").filter(Boolean).pop() || `Hunyuan3D stopped (${code}).`, 300)));
+    });
+  });
+  job.meshFile = output;
+}
+
+async function runTrellis(job, { image }) {
+  const bin = findTrellis();
+  if (!bin) throw new Error("TRELLIS.2 is not set up on this Mac yet. See Set up in the AI panel.");
+  const { folder, input } = await savePicture(job, image);
+  job.python = join(dirname(bin), "python");
   note(job, "tool", "Starting on this Mac");
   // Build 135: TRELLIS.2's own clean-up (a remesh that fills holes and makes one closed surface) runs only
   // in its export with textures, and only with its Metal add-ons (built when Xcode is installed). With
@@ -805,10 +909,13 @@ async function runMesh(job, { image }) {
   const made = (await readdir(folder)).filter((name) => /\.(glb|obj)$/i.test(name)).sort((a, b) => (a.endsWith(".glb") ? -1 : 1) - (b.endsWith(".glb") ? -1 : 1));
   if (!made.length) throw new Error("Mesh making finished but left no mesh file.");
   job.meshFile = join(folder, made[0]);
-  // Build 134: rebuild it as one closed solid, ready to print (watertight.py, in trellis-silicon's Python).
-  const python = join(dirname(bin), "python");
+}
+
+// Build 134: rebuild it as one closed solid, ready to print (watertight.py, in the mesh maker's own Python).
+async function closeMesh(job, python) {
+  const folder = dirname(job.meshFile);
   const script = join(here, "watertight.py");
-  if (existsSync(python) && existsSync(script) && job.status === "running") {
+  if (python && existsSync(python) && existsSync(script) && job.status === "running") {
     note(job, "tool", "Closing it into a printable solid");
     const closed = join(folder, "model-closed.stl");
     const ok = await new Promise((resolve) => {
@@ -826,9 +933,6 @@ async function runMesh(job, { image }) {
     if (ok) job.meshFile = closed;
     else note(job, "warn", "Could not close the mesh; it comes in as made.");
   }
-  job.answer = job.metal
-    ? "The mesh is in your design. Tell me how big it should be, or what to change."
-    : "The mesh is in your design, closed by Pare. For cleaner, more detailed meshes, install Xcode so TRELLIS.2 can do its own clean-up (Set up in the AI panel). Tell me how big it should be, or what to change.";
 }
 
 // ---------- HTTP ----------
@@ -854,8 +958,8 @@ async function status() {
   return {
     ok: true,
     // What this AI code can do; the panel asks for a restart when the page is newer than the code running.
-    features: ["picture", "mesh", "mesh-from-picture"],
-    meshMaker: { installed: Boolean(findTrellis()), huggingFace: huggingFaceSignedIn() },
+    features: ["picture", "mesh", "mesh-from-picture", "mesh-makers"],
+    meshMaker: { installed: Boolean(findTrellis()) || meshMakers().hunyuan, huggingFace: huggingFaceSignedIn(), makers: meshMakers() },
     editors: listEditors().length,
     chatgpt: { signedIn: Boolean(saved?.access_token), email: saved?.access_token ? saved.email || "" : "", signingIn: Boolean(signIn.pending), error: signIn.error },
     gemini: { installed: Boolean(gemini), signedIn: geminiSignedIn() },
@@ -902,7 +1006,8 @@ export async function handleAi(req, res, url) {
       if (!image) return send(res, 400, { error: "Add a picture first." }), true;
       if (jobs.size && [...jobs.values()].some((job) => job.engine === "mesh" && job.status === "running")) return send(res, 409, { error: "A mesh is already being made." }), true;
       const job = newJob("mesh");
-      runMesh(job, { image })
+      const maker = body.maker === "hunyuan" || body.maker === "trellis" ? body.maker : undefined;
+      runMesh(job, { image, maker })
         .then(() => {
           if (job.status === "running") job.status = "done";
         })
