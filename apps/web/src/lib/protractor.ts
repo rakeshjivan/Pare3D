@@ -1,3 +1,6 @@
+import { GridWelder } from "@/lib/gridWeld";
+import { triangleGraph } from "@/lib/roundFaceAxis";
+
 /**
  * The protractor (#1228): the angle at a corner between two points, and the angle between two faces.
  * The editor and MCP both measure with these, so the number on screen is the number MCP answers.
@@ -66,6 +69,7 @@ export function pointAsSeen(vertex: ProtractorVector, point: ProtractorVector, v
   const across = dotOf(sight, normal);
   if (Math.abs(across) < PROTRACTOR_MIN_LENGTH) return flattenOntoPlane(vertex, point, normal);
   const t = dotOf(between(eye, vertex), normal) / across;
+  if (!Number.isFinite(t) || t <= 0) return flattenOntoPlane(vertex, point, normal);
   return { x: eye.x + sight.x * t, y: eye.y + sight.y * t, z: eye.z + sight.z * t };
 }
 
@@ -111,6 +115,11 @@ const SMOOTH_NEIGHBOUR_DEGREES = 20;
 export function facetOfCurvedSurface(positions: ArrayLike<number>, region: readonly number[]) {
   const triangleCount = Math.floor(positions.length / 9);
   if (region.length === 0) return false;
+  // World corners the viewport keeps (a Float64Array) have their graph kept too: the triangles at the patch's corners
+  // are looked at instead of the whole mesh three times over on every facet the pointer crosses (round 35, 8). The
+  // corners are welded the same way (Math.round(value / weld) on each axis); a triangle without an area has no
+  // direction either way.
+  if (positions instanceof Float64Array) return facetOfCurvedSurfaceByCorners(positions, region);
   let extent = 1;
   for (let axis = 0; axis < 3; axis += 1) {
     let min = Number.POSITIVE_INFINITY;
@@ -123,26 +132,105 @@ export function facetOfCurvedSurface(positions: ArrayLike<number>, region: reado
   }
   // Corners closer than this count as one; the mesh stores float32 positions.
   const weld = extent * 1e-6;
-  const corner = (triangle: number, index: number) => {
-    const offset = triangle * 9 + index * 3;
-    return `${Math.round(positions[offset] / weld)},${Math.round(positions[offset + 1] / weld)},${Math.round(positions[offset + 2] / weld)}`;
-  };
+  const grid = (value: number) => Math.round(value / weld);
   const normal = (triangle: number): ProtractorVector => {
     const o = triangle * 9;
     const u = { x: positions[o + 3] - positions[o], y: positions[o + 4] - positions[o + 1], z: positions[o + 5] - positions[o + 2] };
     const v = { x: positions[o + 6] - positions[o], y: positions[o + 7] - positions[o + 1], z: positions[o + 8] - positions[o + 2] };
     return { x: u.y * v.z - u.z * v.y, y: u.z * v.x - u.x * v.z, z: u.x * v.y - u.y * v.x };
   };
-  const inRegion = new Set(region);
-  const regionCorners = new Set(region.flatMap((triangle) => [0, 1, 2].map((index) => corner(triangle, index))));
+  // 1 marks a triangle of the patch, 2 one beside it that is worth looking at.
+  const mark = new Uint8Array(triangleCount);
+  // The box of the patch, two welds wider. A corner outside it cannot fall on the grid point of a corner of the
+  // patch: the grid number never falls as a coordinate grows, and the box's own sides are checked to lie on grid
+  // numbers beyond the patch's. Where they do not (a corner that is no number, coordinates too large for the grid
+  // to tell apart), every triangle is looked at.
+  const low = [0, 0, 0];
+  const high = [0, 0, 0];
+  let boxed = true;
+  for (let axis = 0; axis < 3; axis += 1) {
+    let min = Number.POSITIVE_INFINITY;
+    let max = Number.NEGATIVE_INFINITY;
+    for (let entry = 0; entry < region.length; entry += 1) {
+      const o = region[entry] * 9 + axis;
+      for (let corner = 0; corner < 9; corner += 3) {
+        min = Math.min(min, positions[o + corner]);
+        max = Math.max(max, positions[o + corner]);
+      }
+    }
+    low[axis] = min - 2 * weld;
+    high[axis] = max + 2 * weld;
+    if (!(grid(low[axis]) < grid(min) && grid(high[axis]) > grid(max))) boxed = false;
+  }
+  for (let entry = 0; entry < region.length; entry += 1) mark[region[entry]] = 1;
+  let candidates = 0;
+  for (let triangle = 0; triangle < triangleCount; triangle += 1) {
+    if (mark[triangle] === 1) continue;
+    if (boxed) {
+      // A neighbour shares two corners with the patch, so two of its corners lie in the box.
+      const o = triangle * 9;
+      let inside = 0;
+      for (let corner = 0; corner < 9; corner += 3) {
+        const x = positions[o + corner];
+        const y = positions[o + corner + 1];
+        const z = positions[o + corner + 2];
+        if (x >= low[0] && x <= high[0] && y >= low[1] && y <= high[1] && z >= low[2] && z <= high[2]) inside += 1;
+      }
+      if (inside < 2) continue;
+    }
+    mark[triangle] = 2;
+    candidates += 1;
+  }
+  if (candidates === 0) return false;
+  // The corners of the patch get the first numbers, so a corner with a number below `patchCorners` is one of them:
+  // the same as looking its rounded coordinates up as a text among the patch's, without a text per corner.
+  const welder = new GridWelder((region.length + candidates) * 3);
+  for (let entry = 0; entry < region.length; entry += 1) {
+    const o = region[entry] * 9;
+    for (let corner = 0; corner < 9; corner += 3) welder.id(grid(positions[o + corner]), grid(positions[o + corner + 1]), grid(positions[o + corner + 2]));
+  }
+  const patchCorners = welder.count;
   const faceNormal = normal(region[0]);
   for (let triangle = 0; triangle < triangleCount; triangle += 1) {
-    if (inRegion.has(triangle)) continue;
-    const shared = [0, 1, 2].filter((index) => regionCorners.has(corner(triangle, index))).length;
+    if (mark[triangle] !== 2) continue;
+    const o = triangle * 9;
+    let shared = 0;
+    for (let corner = 0; corner < 9; corner += 3) {
+      if (welder.id(grid(positions[o + corner]), grid(positions[o + corner + 1]), grid(positions[o + corner + 2])) < patchCorners) shared += 1;
+    }
     if (shared < 2) continue;
     const turn = angleOfDirections(faceNormal, normal(triangle));
     // The winding of display meshes is not always consistent, so a neighbour may point either way.
     if (turn !== null && Math.min(turn, 180 - turn) < SMOOTH_NEIGHBOUR_DEGREES) return true;
+  }
+  return false;
+}
+
+function facetOfCurvedSurfaceByCorners(positions: Float64Array, region: readonly number[]) {
+  const { cornerId, start, around } = triangleGraph(positions).corners;
+  const normal = (triangle: number): ProtractorVector => {
+    const o = triangle * 9;
+    const u = { x: positions[o + 3] - positions[o], y: positions[o + 4] - positions[o + 1], z: positions[o + 5] - positions[o + 2] };
+    const v = { x: positions[o + 6] - positions[o], y: positions[o + 7] - positions[o + 1], z: positions[o + 8] - positions[o + 2] };
+    return { x: u.y * v.z - u.z * v.y, y: u.z * v.x - u.x * v.z, z: u.x * v.y - u.y * v.x };
+  };
+  const patchCorners = new Set<number>();
+  for (const triangle of region) for (let corner = 0; corner < 3; corner += 1) patchCorners.add(cornerId[triangle * 3 + corner]);
+  const inPatch = new Set(region);
+  const seen = new Set<number>();
+  const faceNormal = normal(region[0]);
+  for (const id of patchCorners) {
+    for (let at = start[id]; at < start[id + 1]; at += 1) {
+      const triangle = around[at];
+      if (inPatch.has(triangle) || seen.has(triangle)) continue;
+      seen.add(triangle);
+      let shared = 0;
+      for (let corner = 0; corner < 3; corner += 1) if (patchCorners.has(cornerId[triangle * 3 + corner])) shared += 1;
+      if (shared < 2) continue;
+      const turn = angleOfDirections(faceNormal, normal(triangle));
+      // The winding of display meshes is not always consistent, so a neighbour may point either way.
+      if (turn !== null && Math.min(turn, 180 - turn) < SMOOTH_NEIGHBOUR_DEGREES) return true;
+    }
   }
   return false;
 }
@@ -157,4 +245,24 @@ export function formatFaceAngles(angles: { angle: number; other: number }) {
   const angle = formatProtractorAngle(angles.angle);
   const other = formatProtractorAngle(angles.other);
   return angle === other || angles.angle < 0.05 ? angle : `${angle} · ${other}`;
+}
+
+/** The angles of a line against the axes, in degrees as the editor names them: X to the right, Y to the back, Z up. */
+export type AxisAngles = { x: number; y: number; z: number };
+
+/**
+ * The angles of the line from `from` to `to` against plus X, plus Y and plus Z (Discussion #2623), each 0 to 180
+ * degrees: over 90 the line points towards minus. Inside, Y is minus z and Z is y (#182). Null when the two points meet.
+ */
+export function anglesAgainstAxes(from: ProtractorVector, to: ProtractorVector): AxisAngles | null {
+  const line = between(from, to);
+  const x = angleOfDirections(line, { x: 1, y: 0, z: 0 });
+  const y = angleOfDirections(line, { x: 0, y: 0, z: -1 });
+  const z = angleOfDirections(line, { x: 0, y: 1, z: 0 });
+  return x === null || y === null || z === null ? null : { x, y, z };
+}
+
+/** What an axis measurement reads: "X 30° · Y 60° · Z 90°". */
+export function formatAxisAngles(angles: AxisAngles) {
+  return `X ${formatProtractorAngle(angles.x)} · Y ${formatProtractorAngle(angles.y)} · Z ${formatProtractorAngle(angles.z)}`;
 }

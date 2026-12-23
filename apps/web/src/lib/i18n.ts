@@ -1,4 +1,5 @@
 import { MESSAGES_EN, type MessageKey } from "@/lib/messages.en";
+import { PROGRAM_FILE_MISSING_EVENT } from "@/lib/newVersionWatch";
 import {
   DEFAULT_LANGUAGE,
   LANGUAGE_INFO,
@@ -17,29 +18,41 @@ export const LANGUAGE_NAMES: Record<Language, string> = Object.fromEntries(
   LANGUAGES.map((language) => [language, LANGUAGE_INFO[language].name]),
 ) as Record<Language, string>;
 
+export type PluralCategory = Intl.LDMLPluralRule;
+export type PluralMessageKey = `${MessageKey}.${Exclude<PluralCategory, "other">}`;
+
 /**
  * A language's sentences. A language that is not complete leaves out the ones it has not
- * translated yet, and the English sentence shows in their place.
+ * translated yet, and the English sentence shows in their place. Languages with extra plural
+ * categories (`zero`, `one`, `two`, `few`, `many`) may also define `${key}.${category}` variants.
  */
-export type Catalogue = Partial<Record<MessageKey, string>>;
+export type Catalogue = Partial<Record<MessageKey | PluralMessageKey, string>>;
 export type CatalogueLoader = () => Promise<Catalogue>;
 
 /**
  * The sentences of every language that has been loaded, and the way to fetch the others. English
- * is always there, it is what every other language falls back to; German is built in too, as
- * the server's page for search engines reads it. A language added after them is a file of its
- * own that the browser fetches only when someone chooses it, so a new language adds nothing to
- * the page everybody loads.
+ * is always there, it is what every other language falls back to. Every other language, German
+ * too, is a file of its own that the browser fetches only when someone chooses it, so a language
+ * adds nothing to the page everybody loads (German was built in until Antigravity round 31 and
+ * weighed some 640 KB of every visitor's first JavaScript; the German text for search engines is
+ * written by the server's layout, which reads the German sentences itself).
  */
+const own = Object.prototype.hasOwnProperty;
+
 export function createCatalogueStore(
   initial: Partial<Record<string, Catalogue>>,
   loaders: Partial<Record<string, CatalogueLoader>>,
 ) {
-  const loaded: Partial<Record<string, Catalogue>> = { ...initial };
+  const loaded: Partial<Record<string, Catalogue>> = Object.assign(Object.create(null), initial);
   const loading = new Map<string, Promise<void>>();
   const sentenceSets = new Map<string, Set<string>>();
+  const templateLists = new Map<string, RegExp[]>();
   return {
-    /** Whether a text is one of a language's own sentences, as it stands. */
+    /**
+     * Whether a text is one of a language's own sentences, as it stands or with its {placeholders} filled in: a Dutch
+     * message with a count in it, plain ASCII with "is" and "of", was taken for English and wrapped as an unknown error
+     * (Issue #1562).
+     */
     hasSentence(language: string, text: string): boolean {
       const catalogue = loaded[language];
       if (!catalogue) return false;
@@ -48,13 +61,21 @@ export function createCatalogueStore(
         sentences = new Set(Object.values(catalogue));
         sentenceSets.set(language, sentences);
       }
-      return sentences.has(text);
+      if (sentences.has(text)) return true;
+      let templates = templateLists.get(language);
+      if (!templates) {
+        templates = Object.values(catalogue)
+          .filter((sentence) => /\{\w+\}/.test(sentence) && sentence.replace(/\{\w+\}/g, "").trim().length >= 12)
+          .map((sentence) => new RegExp(`^${sentence.split(/\{\w+\}/).map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join(".+?")}$`, "s"));
+        templateLists.set(language, templates);
+      }
+      return templates.some((template) => template.test(text));
     },
     isLoaded: (language: string) => Boolean(loaded[language]),
     /** Fetches a language's sentences once; resolves when they are there. */
     load(language: string): Promise<void> {
       if (loaded[language]) return Promise.resolve();
-      const loader = loaders[language];
+      const loader = own.call(loaders, language) ? loaders[language] : undefined;
       if (!loader) return Promise.reject(new Error(`No catalogue for ${language}`));
       let pending = loading.get(language);
       if (!pending) {
@@ -71,7 +92,15 @@ export function createCatalogueStore(
     },
     /** The sentence in a language; English where that language does not have it, the key as the last resort. */
     text(language: string, key: MessageKey): string {
-      return loaded[language]?.[key] ?? MESSAGES_EN[key] ?? key;
+      const catalogue = loaded[language];
+      if (catalogue && own.call(catalogue, key) && catalogue[key] !== undefined) return catalogue[key]!;
+      if (own.call(MESSAGES_EN, key)) return MESSAGES_EN[key];
+      return key;
+    },
+    /** The sentence in a language without English fallback, used for optional plural variants. */
+    ownText(language: string, key: string): string | undefined {
+      const catalogue = loaded[language] as Record<string, string> | undefined;
+      return catalogue && own.call(catalogue, key) ? catalogue[key] : undefined;
     },
   };
 }
@@ -81,6 +110,19 @@ export function createCatalogueStore(
 const LOADERS: Partial<Record<Language, CatalogueLoader>> = {};
 
 const catalogues = createCatalogueStore({ en: MESSAGES_EN }, LOADERS);
+
+/**
+ * Fetches a language's sentences without switching to it; resolves when they are there, or at once for English and
+ * a language already loaded. A failed fetch rejects.
+ */
+export function ensureLanguageLoaded(language: Language): Promise<void> {
+  return catalogues.load(language);
+}
+
+/** Whether a language's sentences are there, so switching to it is immediate. */
+export function isLanguageLoaded(language: Language): boolean {
+  return catalogues.isLoaded(language);
+}
 
 /**
  * The current language lives in a module-level store rather than in React
@@ -99,8 +141,15 @@ const listeners = new Set<() => void>();
  */
 export function subscribeToLanguage(listener: () => void) {
   listeners.add(listener);
+  const onStorage = (event: StorageEvent) => {
+    if (event.key !== LANGUAGE_STORAGE_KEY && event.key !== null) return;
+    const next = detectLanguage();
+    if (next !== requested) void setLanguage(next, false);
+  };
+  if (typeof window !== "undefined") window.addEventListener("storage", onStorage);
   return () => {
     listeners.delete(listener);
+    if (typeof window !== "undefined") window.removeEventListener("storage", onStorage);
   };
 }
 
@@ -108,9 +157,18 @@ export function getLanguage(): Language {
   return current;
 }
 
+/** The language the person chose themselves in this visit, or null (Antigravity round 33). */
+let chosen: Language | null = null;
+
+/** The language chosen by hand in this visit, even where the browser keeps no storage; null when none was. */
+export function chosenLanguage(): Language | null {
+  return chosen;
+}
+
 function applyLanguage(language: Language, persist: boolean) {
-  if (language === current) return;
-  current = language;
+  // A choice is kept even when it is the language already shown: English picked while the browser's own language was
+  // still loading was never stored, and the next visit went back to the browser's (Antigravity round 33).
+  if (persist) chosen = language;
   if (persist && typeof window !== "undefined") {
     try {
       window.localStorage.setItem(LANGUAGE_STORAGE_KEY, language);
@@ -119,11 +177,14 @@ function applyLanguage(language: Language, persist: boolean) {
     }
   }
   // Screen readers and hyphenation read this, not just the eye - and the
-  // server always renders "en", so a stored German choice has to correct it
-  // here, once, on the one path every language change already takes.
+  // boot script may already have painted the browser's language before a
+  // choice of English or a failed load keeps `current` on "en", so sync
+  // <html lang> even when `language === current`.
   if (typeof document !== "undefined") {
     document.documentElement.lang = LANGUAGE_INFO[language as Language].htmlLang;
   }
+  if (language === current) return;
+  current = language;
   listeners.forEach((listener) => listener());
 }
 
@@ -143,8 +204,16 @@ export function setLanguage(language: Language, persist = true): Promise<void> {
     .then(() => {
       if (requested === language) applyLanguage(language, persist);
     })
-    .catch(() => {
-      if (requested === language) requested = current;
+    .catch((error: unknown) => {
+      if (typeof window !== "undefined" && typeof window.dispatchEvent === "function") {
+        window.dispatchEvent(new CustomEvent(PROGRAM_FILE_MISSING_EVENT, { detail: String(error) }));
+      }
+      if (requested === language) {
+        requested = current;
+        if (typeof document !== "undefined") {
+          document.documentElement.lang = LANGUAGE_INFO[current].htmlLang;
+        }
+      }
     });
 }
 
@@ -157,11 +226,19 @@ export function detectLanguage(): Language {
   } catch {
     // Fall through to the browser's own preference.
   }
-  for (const tag of window.navigator.languages ?? [window.navigator.language]) {
+  const tags = window.navigator.languages?.length ? window.navigator.languages : [window.navigator.language];
+  for (const tag of tags) {
     const language = languageFromTag(tag);
     if (language) return language;
   }
   return DEFAULT_LANGUAGE;
+}
+
+// In the browser the language the visitor will get starts loading as this module is read, before the start page
+// mounts: by the time it asks for it (setLanguage(detectLanguage())), the sentences are mostly there already.
+if (typeof window !== "undefined" && typeof document !== "undefined") {
+  const detected = detectLanguage();
+  if (!catalogues.isLoaded(detected)) void catalogues.load(detected).catch(() => undefined);
 }
 
 /**
@@ -174,21 +251,75 @@ export const LANGUAGE_BOOT_SCRIPT = `try{var m=${JSON.stringify(
   Object.fromEntries(LANGUAGES.map((language) => [language, LANGUAGE_INFO[language].htmlLang])),
 )},l=null;try{var s=localStorage.getItem(${JSON.stringify(LANGUAGE_STORAGE_KEY)});if(m[s])l=s}catch(e){}if(!l){var t=navigator.languages||[navigator.language];for(var i=0;i<t.length&&!l;i++){var p=String(t[i]||"").trim().toLowerCase().split("-"),r=p.slice(0,2).join("-");l=m[r]?r:m[p[0]]?p[0]:null}}document.documentElement.lang=m[l||${JSON.stringify(DEFAULT_LANGUAGE)}]}catch(e){}`;
 
-export function translate(
-  language: Language,
-  key: MessageKey,
-  values?: Record<string, string | number>,
-): string {
-  const template = catalogues.text(language, key);
+const pluralRulesCache = new Map<Language, Intl.PluralRules>();
+
+/** The CLDR plural category for `count` in `language` (`zero`, `one`, `two`, `few`, `many`, `other`). */
+export function pluralCategory(language: Language, count: number): PluralCategory {
+  let rules = pluralRulesCache.get(language);
+  if (!rules) {
+    rules = new Intl.PluralRules(LANGUAGE_INFO[language].htmlLang);
+    pluralRulesCache.set(language, rules);
+  }
+  return rules.select(count);
+}
+
+function interpolate(template: string, values?: Record<string, string | number>): string {
   if (!values) return template;
   return template.replace(/\{(\w+)\}/g, (match, name: string) =>
     Object.prototype.hasOwnProperty.call(values, name) ? String(values[name]) : match,
   );
 }
 
+export function translate(
+  language: Language,
+  key: MessageKey,
+  values?: Record<string, string | number>,
+): string {
+  return interpolate(catalogues.text(language, key), values);
+}
+
+/**
+ * Picks the right plural form for `count` in `language`: exact 1 uses `oneKey`; every other
+ * count asks `Intl.PluralRules` for its category and uses `${otherKey}.${category}` when the
+ * active language defines it, otherwise `otherKey`. A message without a singular of its own passes the
+ * same key twice; its 1 then takes the language's `one` form too, where there is one.
+ */
+export function translatePlural(
+  language: Language,
+  count: number,
+  oneKey: MessageKey,
+  otherKey: MessageKey,
+  values?: Record<string, string | number>,
+): string {
+  const merged = values ? { count, ...values } : { count };
+  if (count === 1 && oneKey !== otherKey) return translate(language, oneKey, merged);
+  const category = pluralCategory(language, count);
+  if (category !== "other") {
+    const variant = catalogues.ownText(language, `${otherKey}.${category}`);
+    if (variant !== undefined) return interpolate(variant, merged);
+  }
+  return translate(language, otherKey, merged);
+}
+
+/** Every wording a key can have in a language: its text and the plural forms that language adds to it. */
+export function messageForms(language: Language, key: MessageKey): string[] {
+  const variants = (["zero", "one", "two", "few", "many"] as const).flatMap((category) => catalogues.ownText(language, `${key}.${category}`) ?? []);
+  return [translate(language, key), ...variants];
+}
+
 /** The everyday form: uses whatever language is current right now. */
 export function t(key: MessageKey, values?: Record<string, string | number>): string {
   return translate(current, key, values);
+}
+
+/** The everyday plural form: picks `oneKey`, a language-specific variant of `otherKey`, or `otherKey`. */
+export function tPlural(
+  count: number,
+  oneKey: MessageKey,
+  otherKey: MessageKey,
+  values?: Record<string, string | number>,
+): string {
+  return translatePlural(current, count, oneKey, otherKey, values);
 }
 
 /** Whether a text is one of the current language's own interface sentences, as it stands. */
@@ -198,7 +329,7 @@ export function isInterfaceSentence(text: string, language: Language = current):
 
 /** A text that exists in some languages, in the current one or else in English. */
 export function localizedText(text: { en: string } & Partial<Record<Language, string>>, language: Language): string {
-  return text[language] || text.en;
+  return (own.call(text, language) ? text[language] : undefined) || text.en;
 }
 
 /** The locale this language writes its numbers in. */

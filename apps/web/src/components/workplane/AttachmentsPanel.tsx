@@ -1,13 +1,15 @@
 "use client";
 
 import { Check, Download, Eye, FileImage, FileText, Trash2, Upload, X } from "lucide-react";
-import { useRef, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { formatFileSize } from "@/lib/formatFileSize";
-import { t, type MessageKey } from "@/lib/i18n";
+import { markEscapeHandled } from "@/lib/escapeHandled";
+import { getLanguage, t, tPlural, type MessageKey } from "@/lib/i18n";
 import {
   ATTACHMENT_LIMITS,
   AttachmentError,
   attachmentAcceptList,
+  attachmentCountProblem,
   attachmentMaxBytes,
   attachmentNameProblem,
   attachmentTypeForFileName,
@@ -44,10 +46,12 @@ const PROBLEM_KEYS: Record<AttachmentProblem, MessageKey> = {
  * each message uses the ones it has a place for ({name}, {kind}, {types}, {size}, {files}, {total}).
  * {size} is the limit of the file's own type.
  */
-function problemText(problem: AttachmentProblem, name = "") {
+export function problemText(problem: AttachmentProblem, name = "") {
+  const type = attachmentTypeForFileName(name);
+  const kind = !type ? "" : type.extension === "txt" && getLanguage() !== "en" ? t("shape.text") : type.label;
   return t(PROBLEM_KEYS[problem], {
     name,
-    kind: attachmentTypeForFileName(name)?.label ?? "",
+    kind,
     types: attachmentAcceptList(", "),
     // The size a file of this name may have: its type's own limit (`maxBytes`).
     size: attachmentMaxBytes(name) / MB,
@@ -84,6 +88,7 @@ type WaitingFile = { name: string; bytes: Uint8Array };
  */
 export function AttachmentsPanel({
   attachments,
+  currentAttachments,
   locked,
   onChange,
   onDownload,
@@ -92,6 +97,11 @@ export function AttachmentsPanel({
 }: {
   /** The files kept with the design, in the order they are listed. */
   attachments: readonly ProjectAttachment[];
+  /**
+   * The files as the editor has them this moment. A file added over MCP is in the editor's list before this panel is drawn
+   * anew, and a change made here from the list on show would take it out again. Without it the list on show counts.
+   */
+  currentAttachments?: () => readonly ProjectAttachment[];
   /** Uploading and removing are off while the history view shows an earlier state. */
   locked: boolean;
   /** Asks the editor to keep this list instead; it is saved with the design. */
@@ -104,12 +114,34 @@ export function AttachmentsPanel({
   onNotice: (message: string) => void;
 }) {
   const inputRef = useRef<HTMLInputElement>(null);
+  const panelRef = useRef<HTMLDivElement>(null);
+  const pendingFocusRef = useRef<{ kind: "row"; id: string } | { kind: "index"; index: number } | { kind: "clash" } | null>(null);
   /** Files that clash with an attached name, oldest first. The prompt always shows the first. */
   const [waiting, setWaiting] = useState<WaitingFile[]>([]);
   /** The name being typed in the prompt's rename field, or null while the prompt shows its three buttons. */
   const [renameDraft, setRenameDraft] = useState<string | null>(null);
   /** The id of the attachment whose row asks "Remove?", if any. */
   const [confirmRemove, setConfirmRemove] = useState<string | null>(null);
+  /** True while a settled file is being made into an attachment: the prompt waits, so the next file sees its change. */
+  const [settling, setSettling] = useState(false);
+  const settlingRef = useRef(false);
+  const mountedRef = useRef(true);
+  const attachmentsRef = useRef(attachments);
+  attachmentsRef.current = attachments;
+  const lockedRef = useRef(locked);
+  lockedRef.current = locked;
+  const onChangeRef = useRef(onChange);
+  onChangeRef.current = onChange;
+  const onNoticeRef = useRef(onNotice);
+  onNoticeRef.current = onNotice;
+  const latestAttachments = () => currentAttachments?.() ?? attachmentsRef.current;
+  // Sync ref immediately with onChange so overlapping microtasks see committed edits before React re-renders.
+  const commitAttachments = (next: ProjectAttachment[]) => {
+    attachmentsRef.current = next;
+    onChangeRef.current(next);
+  };
+  // Set here, not only at the start: in the dev server React mounts every panel twice (strict mode), and the flag stayed false.
+  useEffect(() => { mountedRef.current = true; return () => { mountedRef.current = false; }; }, []);
 
   /**
    * What happens when files are chosen. Each is read and checked in turn:
@@ -120,34 +152,64 @@ export function AttachmentsPanel({
    * The files that were added are handed to the editor in one go, so one upload is one change.
    */
   const addFiles = async (files: FileList | null) => {
-    if (!files || files.length === 0) return;
-    // The list as it grows while the chosen files are read one after the other: a second file with the
-    // same name as the first one chosen has to see the first.
-    let list: readonly ProjectAttachment[] = attachments;
+    if (!files || files.length === 0 || lockedRef.current) return;
+    const chosen = Array.from(files);
+    const built: ProjectAttachment[] = [];
+    /** Of two with one name only the first: the other is asked about or unchanged below, and takes no room. */
+    const ahead: ProjectAttachment[] = [];
+    for (const file of chosen) {
+      try {
+        // Refuse disallowed types, bad names, empty and oversized files before reading the whole file into RAM.
+        const cleanName = cleanAttachmentName(file.name);
+        const nameProblem = attachmentNameProblem(cleanName);
+        if (nameProblem) throw new AttachmentError(nameProblem, cleanName || file.name);
+        if (typeof file.size === "number") {
+          if (file.size === 0) throw new AttachmentError("empty", cleanName || file.name);
+          if (file.size > attachmentMaxBytes(cleanName)) throw new AttachmentError("tooBig", cleanName || file.name);
+          // A file the design has no room for is refused below in any case: a folder of photos chosen at once is not read in for that.
+          const attached = latestAttachments();
+          const kept = [...attached, ...ahead.filter((entry) => !findAttachmentByName(attached, entry.name))];
+          if (!findAttachmentByName(kept, cleanName)) {
+            const countProblem = attachmentCountProblem([...kept, { byteLength: file.size }]);
+            if (countProblem) throw new AttachmentError(countProblem);
+          }
+        }
+        const bytes = new Uint8Array(await file.arrayBuffer());
+        if (!mountedRef.current || lockedRef.current) return;
+        const attachment = await projectAttachmentFromBytes(file.name, bytes, undefined, { copyBytes: false });
+        if (!mountedRef.current || lockedRef.current) return;
+        built.push(attachment);
+        if (!findAttachmentByName(ahead, attachment.name)) ahead.push(attachment);
+      } catch (error) {
+        if (!mountedRef.current || lockedRef.current) return;
+        onNoticeRef.current(error instanceof AttachmentError ? problemText(error.problem, error.fileName ?? file.name) : t("attachments.readFailed", { name: file.name }));
+      }
+    }
+    if (!mountedRef.current || lockedRef.current) return;
+    // Merge against the latest attachment list so removals or concurrent uploads during await are not overwritten.
+    let list: readonly ProjectAttachment[] = latestAttachments();
     const clashes: WaitingFile[] = [];
     let added = 0;
     let lastName = "";
-    for (const file of Array.from(files)) {
+    for (const attachment of built) {
+      const attached = findAttachmentByName(list, attachment.name);
+      if (attached) {
+        // The same file again is nothing to decide.
+        if (attached.sha256 === attachment.sha256) onNoticeRef.current(t("attachments.unchanged", { name: attached.name }));
+        else clashes.push({ name: attachment.name, bytes: attachment.bytes });
+        continue;
+      }
       try {
-        const bytes = new Uint8Array(await file.arrayBuffer());
-        const attachment = await projectAttachmentFromBytes(file.name, bytes);
-        const attached = findAttachmentByName(list, attachment.name);
-        if (attached) {
-          // The same file again is nothing to decide.
-          if (attached.sha256 === attachment.sha256) onNotice(t("attachments.unchanged", { name: attached.name }));
-          else clashes.push({ name: attachment.name, bytes });
-          continue;
-        }
         list = withAttachmentAdded(list, attachment);
         added += 1;
         lastName = attachment.name;
       } catch (error) {
-        onNotice(error instanceof AttachmentError ? problemText(error.problem, error.fileName ?? file.name) : t("attachments.readFailed", { name: file.name }));
+        onNoticeRef.current(error instanceof AttachmentError ? problemText(error.problem, error.fileName ?? attachment.name) : t("attachments.readFailed", { name: attachment.name }));
       }
     }
     if (added > 0) {
-      onChange([...list]);
-      onNotice(added === 1 ? t("attachments.added", { name: lastName }) : t("attachments.addedMany", { count: added }));
+      commitAttachments([...list]);
+      onNoticeRef.current(added === 1 ? t("attachments.added", { name: lastName }) : tPlural(added, "attachments.added", "attachments.addedMany"));
     }
     if (clashes.length > 0) setWaiting((current) => [...current, ...clashes]);
   };
@@ -161,29 +223,100 @@ export function AttachmentsPanel({
    * checked as the other type it has become.
    */
   const settle = async (action: "replace" | "rename" | "leave", name = "") => {
-    const [file, ...rest] = waiting;
-    if (!file) return;
-    setWaiting(rest);
-    setRenameDraft(null);
-    if (action === "leave") return;
+    const file = waiting[0];
+    // One at a time (Antigravity round 30): the next file's prompt showed while this one was still being hashed, and
+    // a second answer then made its change from the list without this one, which it overwrote.
+    if (!file || settlingRef.current || (action !== "leave" && lockedRef.current)) return;
+    const done = () => setWaiting((current) => (current[0] === file ? current.slice(1) : current.filter((each) => each !== file)));
+    if (action === "leave") {
+      setRenameDraft(null);
+      done();
+      return;
+    }
+    settlingRef.current = true;
+    setSettling(true);
     try {
-      const wanted = action === "rename" ? name : file.name;
-      // A replaced file keeps the name it has in the design, whatever case the new one was written in.
-      const attached = findAttachmentByName(attachments, wanted);
-      const attachment = await projectAttachmentFromBytes(attached?.name ?? wanted, file.bytes);
-      onChange(attached ? withAttachmentReplaced(attachments, attached.id, attachment) : withAttachmentAdded(attachments, attachment));
-      onNotice(t(attached ? "attachments.replaced" : "attachments.added", { name: attachment.name }));
+      if (action === "rename") {
+        const wanted = cleanAttachmentName(name);
+        if (findAttachmentByName(latestAttachments(), wanted)) {
+          throw new AttachmentError("nameTaken", wanted);
+        }
+        const attachment = await projectAttachmentFromBytes(wanted, file.bytes);
+        if (!mountedRef.current || lockedRef.current) return;
+        // Rename must only add under a free name, never silently overwrite a concurrently added same-named file.
+        commitAttachments(withAttachmentAdded(latestAttachments(), attachment));
+        onNoticeRef.current(t("attachments.added", { name: attachment.name }));
+      } else {
+        // A replaced file keeps the name it has in the design, whatever case the new one was written in.
+        const attached = findAttachmentByName(latestAttachments(), file.name);
+        const attachment = await projectAttachmentFromBytes(attached?.name ?? file.name, file.bytes);
+        if (!mountedRef.current || lockedRef.current) return;
+        const latest = latestAttachments();
+        const latestAttached = findAttachmentByName(latest, file.name);
+        if (latestAttached) {
+          const replacement = latestAttached.name === attachment.name ? attachment : { ...attachment, name: latestAttached.name };
+          commitAttachments(withAttachmentReplaced(latest, latestAttached.id, replacement));
+          onNoticeRef.current(t("attachments.replaced", { name: replacement.name }));
+        } else {
+          commitAttachments(withAttachmentAdded(latest, attachment));
+          onNoticeRef.current(t("attachments.added", { name: attachment.name }));
+        }
+      }
+      // Clear rename draft and pop the queue only after committing so a failed rename keeps the user's draft intact.
+      setRenameDraft(null);
+      done();
     } catch (error) {
-      onNotice(error instanceof AttachmentError ? problemText(error.problem, error.fileName) : t("attachments.readFailed", { name: file.name }));
+      // Refused (too large for what is left, too many files, a name of a type not taken): the file stays at the
+      // front, so it can be given another name or left.
+      if (mountedRef.current) {
+        onNoticeRef.current(error instanceof AttachmentError ? problemText(error.problem, error.fileName ?? file.name) : t("attachments.readFailed", { name: file.name }));
+      }
+    } finally {
+      settlingRef.current = false;
+      if (mountedRef.current) setSettling(false);
     }
   };
 
   /** Takes the attachment out of the design. There is no undo for this - attachments are not part of the history - hence the question in the row first. */
   const removeAttachment = (attachment: ProjectAttachment) => {
+    if (lockedRef.current) return;
+    const index = latestAttachments().findIndex((item) => item.id === attachment.id);
     setConfirmRemove(null);
-    onChange(withAttachmentRemoved(attachments, attachment.id));
-    onNotice(t("attachments.removed", { name: attachment.name }));
+    if (index < 0) return;
+    pendingFocusRef.current = { kind: "index", index };
+    commitAttachments(withAttachmentRemoved(latestAttachments(), attachment.id));
+    onNoticeRef.current(t("attachments.removed", { name: attachment.name }));
   };
+
+  useEffect(() => {
+    const target = pendingFocusRef.current;
+    if (!target) return;
+    pendingFocusRef.current = null;
+    const now = document.activeElement;
+    if (now && now !== document.body && panelRef.current?.contains(now)) return;
+    if (target.kind === "clash") {
+      panelRef.current?.querySelector<HTMLButtonElement>(".attachment-clash-actions button")?.focus({ preventScroll: true });
+      return;
+    }
+    if (target.kind === "row") {
+      const row = Array.from(panelRef.current?.querySelectorAll<HTMLElement>(".attachment-row") ?? []).find((el) => el.dataset.attachmentId === target.id);
+      const buttons = row?.querySelectorAll<HTMLButtonElement>("button");
+      if (buttons && buttons.length > 0) {
+        buttons[buttons.length - 1].focus({ preventScroll: true });
+        return;
+      }
+    }
+    const rows = panelRef.current?.querySelectorAll<HTMLElement>(".attachment-row");
+    if (rows && rows.length > 0) {
+      const row = rows[Math.min(target.kind === "index" ? target.index : 0, rows.length - 1)];
+      const buttons = row.querySelectorAll<HTMLButtonElement>("button");
+      if (buttons.length > 0) {
+        buttons[buttons.length - 1].focus({ preventScroll: true });
+        return;
+      }
+    }
+    panelRef.current?.querySelector<HTMLButtonElement>('[data-testid="attachments-upload"]')?.focus({ preventScroll: true });
+  }, [attachments.length, confirmRemove, renameDraft]);
 
   // The prompt's rename field: what is typed is cleaned the way a name is kept, and judged against the
   // other names. A problem marks the field and switches the confirm button off; the reason is its tooltip.
@@ -197,7 +330,7 @@ export function AttachmentsPanel({
   };
 
   return (
-    <div className="top-action-body attachments-panel">
+    <div ref={panelRef} className="top-action-body attachments-panel">
       {/* The upload button looks and sits as the Import panel's; the real file input is hidden and opened by it. */}
       <button className="open-lyl-project-button" type="button" onClick={() => inputRef.current?.click()} disabled={locked} data-testid="attachments-upload">
         <span className="open-lyl-project-icon"><Upload size={18} /></span>
@@ -228,9 +361,9 @@ export function AttachmentsPanel({
           </p>
           {renameDraft === null ? (
             <div className="attachment-clash-actions">
-              <button type="button" className="my-shape-tile-action danger" onClick={() => void settle("replace")}>{t("attachments.replace")}</button>
-              <button type="button" className="my-shape-tile-action" onClick={() => setRenameDraft(freeAttachmentName(attachments, front.name))}>{t("common.rename")}</button>
-              <button type="button" className="my-shape-tile-action" aria-label={t("common.cancel")} title={t("common.cancel")} onClick={() => void settle("leave")}>
+              <button type="button" className="my-shape-tile-action danger" disabled={settling || locked} onClick={() => void settle("replace")}>{t("attachments.replace")}</button>
+              <button type="button" className="my-shape-tile-action" disabled={settling || locked} onClick={() => setRenameDraft(freeAttachmentName(attachments, front.name))}>{t("common.rename")}</button>
+              <button type="button" className="my-shape-tile-action" aria-label={t("common.cancel")} title={t("common.cancel")} disabled={settling} onClick={() => void settle("leave")}>
                 <X aria-hidden="true" />
               </button>
             </div>
@@ -243,11 +376,22 @@ export function AttachmentsPanel({
                 aria-invalid={renameProblem ? true : undefined}
                 title={renameProblem ? problemText(renameProblem, draftName) : undefined}
                 onChange={(event) => setRenameDraft(event.currentTarget.value)}
+                onKeyDown={(event) => {
+                  if (event.key === "Escape" && !event.nativeEvent.isComposing) {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    markEscapeHandled(event.nativeEvent);
+                    if (!settlingRef.current) {
+                      pendingFocusRef.current = { kind: "clash" };
+                      setRenameDraft(null);
+                    }
+                  }
+                }}
               />
-              <button type="submit" className="my-shape-tile-action" aria-label={t("common.rename")} title={t("common.rename")} disabled={Boolean(renameProblem)}>
+              <button type="submit" className="my-shape-tile-action" aria-label={t("common.rename")} title={t("common.rename")} disabled={settling || locked || Boolean(renameProblem)}>
                 <Check aria-hidden="true" />
               </button>
-              <button type="button" className="my-shape-tile-action" aria-label={t("common.cancel")} title={t("common.cancel")} onClick={() => setRenameDraft(null)}>
+              <button type="button" className="my-shape-tile-action" aria-label={t("common.cancel")} title={t("common.cancel")} disabled={settling} onClick={() => { pendingFocusRef.current = { kind: "clash" }; setRenameDraft(null); }}>
                 <X aria-hidden="true" />
               </button>
             </form>
@@ -259,7 +403,7 @@ export function AttachmentsPanel({
       ) : (
         <ul className="attachments-list" aria-label={t("panel.attachments")}>
           {attachments.map((attachment) => (
-            <li key={attachment.id} className="attachment-row">
+            <li key={attachment.id} data-attachment-id={attachment.id} className="attachment-row">
               {/* A picture gets the picture icon; text and PDF the page icon. */}
               {attachment.mediaType.startsWith("image/") ? <FileImage aria-hidden="true" /> : <FileText aria-hidden="true" />}
               {/* translate="no": a file name is not text to be translated by the browser. */}
@@ -269,8 +413,8 @@ export function AttachmentsPanel({
                 {confirmRemove === attachment.id ? (
                   // The row asks before it removes, the way a row of the My shapes list does.
                   <>
-                    <button type="button" className="my-shape-tile-action danger" onClick={() => removeAttachment(attachment)}>{t("attachments.removeConfirm")}</button>
-                    <button type="button" className="my-shape-tile-action" aria-label={t("common.cancel")} title={t("common.cancel")} onClick={() => setConfirmRemove(null)}>
+                    <button key="remove-confirm" type="button" className="my-shape-tile-action danger" disabled={locked} onClick={() => removeAttachment(attachment)}>{t("attachments.removeConfirm")}</button>
+                    <button key="remove-cancel" type="button" className="my-shape-tile-action" autoFocus aria-label={t("common.cancel")} title={t("common.cancel")} onClick={() => { pendingFocusRef.current = { kind: "row", id: attachment.id }; setConfirmRemove(null); }}>
                       <X aria-hidden="true" />
                     </button>
                   </>

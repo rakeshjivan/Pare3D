@@ -28,10 +28,10 @@ const port = Number(process.env.PORT || 47177);
 // to the browser's storage), so the update manifest's minRuntime stays 4.
 // 6 (build 70): /__send-to-slicer and /__slicers. App files fall back to /__send-to-bambu (or a
 // download) on an older server, so minRuntime stays 4.
-// 7 (build 126): AI design - /__ai (ChatGPT sign-in and agent, Gemini CLI) and the editor bridge at
-// /api/layerling-mcp. App files hide the AI panel's controls on an older server, so minRuntime stays 4.
-// 8 (build 127): the AI design code comes with the app files (_pare-ai/) and updates with them.
-// 9 (build 129): an update's AI design code takes over at once, not at the next start.
+// 7 (build 126): /__ai and the editor bridge at /api/layerling-mcp. App files hide Connect Claude on an
+// older server, so minRuntime stays 4.
+// 8 (build 127): the code behind /__ai comes with the app files (_pare-ai/) and updates with them.
+// 9 (build 129): an update's copy of it takes over at once, not at the next start.
 const RUNTIME_VERSION = 9;
 const RELEASES_API = process.env.PARE3D_RELEASES_API || "https://api.github.com/repos/rakeshjivan/Pare3D/releases/latest";
 // Build 103: a test build (its app files carry pare-preview.txt) follows the test builds, never the
@@ -541,7 +541,7 @@ async function checkForUpdate() {
     await rename(temp, finalRoot);
     // Served at once; the open page notices the new version and offers to reload.
     roots = [finalRoot, ...roots.filter((root) => root !== finalRoot)].slice(0, 2);
-    // Build 129: the AI design code of the new app files takes over too (before, it waited for a restart).
+    // Build 129: the new app files' copy of it takes over too (before, it waited for a restart).
     ai = (await loadAi()) ?? ai;
     updateState.ready = build;
     updateState.serving = build;
@@ -742,7 +742,7 @@ await chooseRoots();
 let ai = await loadAi();
 
 /**
- * Build 127: the AI design code (ai.mjs, its editor bridge and the MCP server for Gemini) travels with the app
+ * Build 127: the code that connects Claude (ai.mjs, the editor bridge and the tools' server) travels with the app
  * files in _pare-ai/, so a fix reaches installed apps with the next update. The newest app files that carry a
  * copy this server understands win; the copy next to this file is the fallback.
  */
@@ -780,11 +780,11 @@ createServer(async (req, res) => {
     json(res, 200, { ...updateState, runtime: RUNTIME_VERSION });
     return;
   }
-  // Build 126: AI design. Only the app's own page may start, stop or sign in (another web page open in a
+  // Build 126: /__ai. Only the app's own page may post here (another web page open in a
   // browser could otherwise post here); the bridge takes JSON only, which a foreign page cannot send unasked.
   if (path === "/__ai" || path.startsWith("/__ai/")) {
     if (req.method === "POST" && !allowedLocalWrite(req)) json(res, 403, { error: "Not allowed." });
-    else if (!ai) json(res, 404, { error: "AI design is not available." });
+    else if (!ai) json(res, 404, { error: "Not available." });
     else await ai.handleAi(req, res, url);
     return;
   }

@@ -16,7 +16,7 @@ describe("Pare 3D is CAD Studio only", () => {
   });
 
   it("has no dental code left in the app", () => {
-    const words = /dental|wax-?up|waxStudio|intraoral|occlus|articulator|model builder/i;
+    const words = /\bdental|wax-?up|waxStudio|intraoral|\bocclus|articulator|model builder/i;
     const found: string[] = [];
     const walk = (dir: string) => {
       for (const entry of readdirSync(dir, { withFileTypes: true })) {

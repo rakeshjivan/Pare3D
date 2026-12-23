@@ -6,7 +6,7 @@ This guide is for anyone who has never used Docker. It installs Docker, starts y
 
 Each part has a section for every operating system. Follow only the one for your computer; steps for all systems are marked **All**.
 
-For automatic, checked updates on macOS and Linux, and for the background on where designs live, see the [guide by Jürgen Keller](layerling-docker-guide.md). The short version is in [Docker in the README](../../../README.md#docker).
+For automatic, checked updates on macOS and Linux, and for the background on where designs live, see the [guide by a layerling user](layerling-docker-guide.md). The short version is in [Docker in the README](../../../README.md#docker).
 
 ## Contents
 
@@ -240,7 +240,7 @@ To make every new design go to the server folder for everyone, with no way to un
       LAYERLING_NEW_DESIGNS_ON_SERVER: "always"
 ```
 
-The guide by Jürgen Keller explains [which designs end up where](layerling-docker-guide.md#7-which-designs-end-up-where) with `always`.
+The guide by a layerling user explains [which designs end up where](layerling-docker-guide.md#7-which-designs-end-up-where) with `always`.
 
 ## 4. Everyday commands
 

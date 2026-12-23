@@ -3,6 +3,7 @@
 import { OcctKernel, type OcctModuleFactory, type ShapeHandle } from "occt-wasm";
 import { CAD_MODIFIER_RUNTIME_BASE } from "@/lib/cadModifierRuntime";
 import { announceKernel } from "@/lib/cadKernelGate";
+import { assertCadKernelRunnable } from "@/lib/wasmSupport";
 import { isKernelMemoryFault } from "@/lib/kernelFault";
 import { sketchCadDeflection, sketchRevolveCadDeflection } from "@/lib/sketchCadDeflection";
 import { cadSketchRegions } from "@/lib/sketchCadProfile";
@@ -14,8 +15,8 @@ import { buildInsetSketchSolid } from "@/lib/cadSketchInset";
 import { pathWire } from "@/lib/sketchCadWire";
 import { buildMessage } from "@/lib/buildStamp";
 import { meshTreatedBody } from "@/lib/cadMeshAccuracy";
-import { tessellateWithRuledStrips } from "@/lib/cadRuledStrips";
-import { closeFlatMeshGaps } from "@/lib/meshHoleFill";
+import { fromBrepSafe } from "@/lib/cadBrepSafety";
+import { tessellateCappingFlatGaps } from "@/lib/cadRuledStrips";
 import { SKETCH_EDGE_FAILED, SKETCH_INSET_UNSUPPORTED, SKETCH_STROKE_UNSUPPORTED, type SketchCadBuildRequest, type SketchCadBuildResponse } from "@/lib/sketchCadTypes";
 
 /** Past this many edges in a sketch's outlines the kernel's validity check is skipped (it takes seconds to minutes there). */
@@ -24,6 +25,8 @@ const LARGE_SKETCH_EDGES = 1500;
 let kernelPromise: Promise<OcctKernel> | null = null;
 
 function kernel() {
+  // Without WebAssembly SIMD the kernel cannot even compile; say so instead of failing inside it (#350).
+  assertCadKernelRunnable();
   const moduleUrl = `${CAD_MODIFIER_RUNTIME_BASE}/occt-wasm.js`;
   // Drop a rejected attempt so a transient failure (e.g. a network blip
   // fetching the 22 MB wasm) can be retried on the next call instead of
@@ -49,14 +52,22 @@ function post(message: SketchCadBuildResponse, transfer: Transferable[] = []) {
 // The first thing the page hears: which build this worker is from (lib/buildStamp.ts).
 self.postMessage(buildMessage());
 
-self.onmessage = async (event: MessageEvent<SketchCadBuildRequest>) => {
+// One request after the other, as in the geometry and CAD modifier workers: two that came while the kernel loaded both
+// woke up with the same kernel, and when the first took it down after a memory fault, the second failed on it instead
+// of being built on a fresh one (Antigravity).
+let requestChain: Promise<void> = Promise.resolve();
+self.onmessage = (event: MessageEvent<SketchCadBuildRequest>) => {
+  requestChain = requestChain.then(() => handleRequest(event)).catch(() => undefined);
+};
+
+async function handleRequest(event: MessageEvent<SketchCadBuildRequest>) {
   const request = event.data;
   let cad: OcctKernel | null = null;
   try {
     cad = await kernel();
     cad.releaseAll();
     if (request.type === "remesh") {
-      const solid = cad.fromBREP(request.brep);
+      const solid = fromBrepSafe(cad, request.brep);
       const meshed = meshTreatedBody(cad, [solid], solid, request.deflection, request.capped);
       const positions = new Float32Array(meshed.mesh.positions);
       const normals = new Float32Array(meshed.mesh.normals);
@@ -100,19 +111,31 @@ self.onmessage = async (event: MessageEvent<SketchCadBuildRequest>) => {
       result = chamfered;
     }
     const deflection = request.revolve ? sketchRevolveCadDeflection(request.profile, request.revolve.smoothness) : sketchCadDeflection(request.profile);
+    // Written before the meshing: the kernel keeps the triangles on the shape and would write them into the stored
+    // text too (a circle extruded: 965 bytes bare, 22 880 with its mesh), and a body stored with them can restore as
+    // "not valid" for a later treatment (#215).
+    const brep = cad.toBREP(result);
     // The side of an extruded curve in straight strips, not the kernel's leaning triangles (#1696), and a flat face
     // the kernel left without triangles capped from its rim (#1711).
-    const mesh = closeFlatMeshGaps(tessellateWithRuledStrips(cad, result, { linearDeflection: deflection.linear, angularDeflection: deflection.angular }));
+    const mesh = tessellateCappingFlatGaps(cad, result, { linearDeflection: deflection.linear, angularDeflection: deflection.angular });
     const positions = new Float32Array(mesh.positions);
     const normals = new Float32Array(mesh.normals);
     const indices = new Uint32Array(mesh.indices);
-    const brep = cad.toBREP(result);
     post({ type: "built", requestId: request.requestId, positions, normals, indices, triangleCount: mesh.triangleCount, brep, deflection }, [positions.buffer, normals.buffer, indices.buffer]);
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error ?? "The CAD kernel could not build this sketch");
     post({ type: "error", requestId: request.requestId, message });
     // "WebAssembly" too: here any exception that came out of the kernel unnamed costs it, as it always has.
-    if (isKernelMemoryFault(error) || /WebAssembly/i.test(message)) kernelPromise = null;
+    if (isKernelMemoryFault(error) || /WebAssembly/i.test(message)) {
+      // Taken down, not only let go: the old kernel holds its own WebAssembly memory until it is disposed of.
+      try {
+        cad?.[Symbol.dispose]();
+      } catch {
+        // A kernel that no longer answers cannot be taken down either.
+      }
+      cad = null;
+      kernelPromise = null;
+    }
   } finally {
     try {
       cad?.releaseAll();
@@ -120,6 +143,6 @@ self.onmessage = async (event: MessageEvent<SketchCadBuildRequest>) => {
       // The arena may already have reset after a kernel error.
     }
   }
-};
+}
 
 export {};

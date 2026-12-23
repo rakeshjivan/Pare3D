@@ -12,4 +12,4 @@ New to Docker, or on Windows? [en/docker-step-by-step.md](en/docker-step-by-step
 
 Use one language's `compose.yaml` and `update.sh` together; they differ only in their comments and messages. Put both in a folder of their own, e.g. `~/layerling-docker`, and create `.env` next to them as described in section 5.3 of the guide.
 
-Written by Jürgen Keller with AI assistance, tested on macOS with OrbStack from layerling 1.106.1 to 1.108.0, and given to the project for free use. Sections 6 and 7 describe the start page from 1.110.0 on, where `always` covers every way a design is made. For the shorter setup with the repository's own [`compose.yml`](../../docker/compose.yml), see [Docker in the README](../../README.md#docker).
+Written by a layerling user with AI assistance, tested on macOS with OrbStack from layerling 1.106.1 to 1.108.0, and given to the project for free use. Sections 6 and 7 describe the start page from 1.110.0 on, where `always` covers every way a design is made. For the shorter setup with the repository's own [`compose.yml`](../../docker/compose.yml), see [Docker in the README](../../README.md#docker).

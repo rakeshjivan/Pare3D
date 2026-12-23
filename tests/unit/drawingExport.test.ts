@@ -2,6 +2,7 @@ import * as THREE from "three";
 import ManifoldModule from "manifold-3d";
 import { describe, expect, it } from "vitest";
 import { drawingBoreRows, drawingToPdf, drawingToSvg, generateDrawing } from "@/lib/drawingExport";
+import { sheetTextWidth } from "@/lib/drawingDimensions";
 import { drawingLabelsInLanguage } from "@/lib/drawingLabels";
 import { drawingPrintPaper } from "@/lib/drawingInfo";
 import { projectDrawingMeshes, type DrawingMesh } from "@/lib/drawingProjection";

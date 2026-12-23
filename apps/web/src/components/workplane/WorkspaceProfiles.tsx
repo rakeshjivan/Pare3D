@@ -9,6 +9,8 @@ import {
   MAX_WORKSPACE_PROFILES,
   normalizeWorkspaceProfileName,
   readWorkspaceProfiles,
+  WORKSPACE_PROFILES_CHANGED_EVENT,
+  WORKSPACE_PROFILES_STORAGE_KEY,
   withWorkspaceProfile,
   writeWorkspaceProfiles,
   type WorkspaceProfile,
@@ -30,6 +32,7 @@ export function WorkspaceProfiles({
   suggestedName,
   onWorkspaceChange,
   onSnapChange,
+  forNewDesigns = false,
 }: {
   workspace: WorkplaneWorkspaceSettings;
   snap: GridSize;
@@ -37,12 +40,28 @@ export function WorkspaceProfiles({
   suggestedName: string | null;
   onWorkspaceChange: (next: WorkplaneWorkspaceSettings) => void;
   onSnapChange: (next: GridSize) => void;
+  /** On the start page a profile becomes the default for new designs whole, units and plate included. */
+  forNewDesigns?: boolean;
 }) {
   const [profiles, setProfiles] = useState<WorkspaceProfile[]>([]);
   const [chosen, setChosen] = useState("");
   const [naming, setNaming] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
-  useEffect(() => setProfiles(readWorkspaceProfiles(browserStorage())), []);
+  useEffect(() => {
+    // "Import settings" in the same window (or another tab) writes profiles too; read them again, so the list and
+    // "Remove" work on what is kept, not on what was there when the window opened.
+    const reread = () => setProfiles(readWorkspaceProfiles(browserStorage()));
+    const fromOtherTab = (event: StorageEvent) => {
+      if (event.key === null || event.key === WORKSPACE_PROFILES_STORAGE_KEY) reread();
+    };
+    reread();
+    window.addEventListener(WORKSPACE_PROFILES_CHANGED_EVENT, reread);
+    window.addEventListener("storage", fromOtherTab);
+    return () => {
+      window.removeEventListener(WORKSPACE_PROFILES_CHANGED_EVENT, reread);
+      window.removeEventListener("storage", fromOtherTab);
+    };
+  }, []);
 
   const keep = (next: WorkspaceProfile[]) => {
     if (!writeWorkspaceProfiles(next, browserStorage())) {
@@ -55,7 +74,7 @@ export function WorkspaceProfiles({
   const apply = (name: string) => {
     const profile = profiles.find((entry) => entry.name === name);
     if (!profile) return;
-    const next = workspaceWithSavedDefault(workspace, profile.workspace);
+    const next = forNewDesigns ? profile.workspace : workspaceWithSavedDefault(workspace, profile.workspace);
     onWorkspaceChange(next);
     if (next.units === profile.workspace.units) onSnapChange(profile.snap);
     setMessage(t("profiles.applied", { name }));
@@ -74,7 +93,7 @@ export function WorkspaceProfiles({
     setMessage(null);
   };
   const remove = () => {
-    if (!keep(profiles.filter((profile) => profile.name !== chosen))) return;
+    if (!keep(readWorkspaceProfiles(browserStorage()).filter((profile) => profile.name !== chosen))) return;
     setMessage(null);
     setChosen("");
   };

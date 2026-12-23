@@ -9,7 +9,7 @@ To build a part exactly, you need to measure. Pare 3D has several tools for that
 
 The tape measure sits at the lower end of the camera bar on the left edge ({{ui:camera.tapeTools}}). It measures distances between corners, edges and faces. A click on it opens five buttons. If they cover what you want to measure, drag them by the grip on the left anywhere on the workplane; a double-click on the grip puts them back:
 
-![The tape measure with its buttons: add measurement, move measuring points, remove measurement, whole edges, delete all measurements.](shot:tape-menu)
+![The tape measure with its buttons: add measurement, move measuring points, remove measurement, whole edges, distance between two elements, show or hide measurements, delete all measurements.](shot:tape-menu)
 
 1. **{{ui:camera.addMeasurement}}:** Click one point, drag to the next and click it. The distance is labelled. On an opposing edge or face, the second point snaps in at a right angle to the first when the pointer comes near - or anywhere on that edge or face while you hold [[Shift]]. Along the same face or on the workplane, [[Shift]] keeps the measurement straight along the main axis.
 2. **{{ui:camera.moveMeasurement}}:** Grab the points and move them, the number follows.
@@ -28,6 +28,8 @@ You fetch the {{ui:shape.ruler}} from the shape library. It is purely a measurin
 ## The framing square
 
 Sometimes you measure better at a right angle. Click {{ui:camera.cornerRulerTool}} in the camera bar and then the workplane. A framing square with two arms at a right angle, with tick marks like a try square, is placed there. It has no body of its own either. Click close to the corner of a body, and its corner snaps exactly there.
+
+![A framing square on the workplane beside a body: two arms at a right angle with tick marks, and the handle with its small buttons.](shot:framing-square)
 
 The framing square lies on the workplane. If that sits on the side of a body, the square lies on that side too, see [View and workplane](chapter:view-and-workplane). That is how you dimension on a vertical wall: put the workplane on the wall, place the square at its top left corner and click the handle until the arms point right and down.
 
@@ -50,8 +52,11 @@ Both the tape measure and the framing square stay where they are while you sketc
 
 Click {{ui:camera.protractor}} in the view bar to measure an angle. A row of buttons opens beside it, and until you click the button again or press [[Esc]], a click in the view measures with the protractor. Like the tape measure, it snaps to the corners and edges of bodies; beside the bodies it sets a point on the plate.
 
+![The protractor measuring an angle seen from above: three clicked points, the arc between the sides, the angle in degrees and the row of buttons beside the tool.](shot:protractor)
+
 - {{ui:camera.protractorPoints}}: click the corner of the angle first, then a point on each side. While you place the last point, the angle shows already; after the third click it stays, with an arc between the sides. It is the angle at the corner, from 0° to 180°. Seen straight from the top, the front or a side, it measures the angle as it shows there: a top corner and the bottom corner right below it are the same spot. In a tilted view it is the angle in space.
 - {{ui:camera.protractorFaces}}: click two flat faces. A short blue line on each shows which way it faces, and the label gives both angles the faces make, the smaller first: a 45° chamfer against the top reads 45° · 135°, two sides of a box just 90°. A curved face has no single direction, so the protractor asks for a flat one.
+- {{ui:camera.protractorAxes}}: click the start and the end of a line, along an edge for example. The label gives its angles against X, Y and Z, from the first point towards the second: a line rising at 30° to the right reads X 30° · Y 90° · Z 60°. Over 90° the line points towards minus, so a line falling straight down reads Z 180°.
 
 The next click after a finished angle starts a new one, and {{ui:camera.protractorClear}} removes it. The angle follows the bodies when they move or turn. Nothing of it is saved or goes into the history: it is gone when you put the protractor away.
 
@@ -66,7 +71,9 @@ With {{ui:workspace.dimensionsAlwaysVisible}} the dimensions stay visible perman
 
 ## Notes
 
-A note records what the geometry does not say: "This screw is 0.3 mm too tight", "print the lid yet", "dimension from Peter". Place one with {{ui:editor.tool.note}} or the [[N]] key.
+A note records what the geometry does not say: "This screw is 0.3 mm too tight", "print the lid yet", "dimension from Peter". Place one with {{ui:editor.tool.note}} or the [[N]] key and a click; the cursor is in the new note, so you can type at once.
+
+![A note pinned to a body shows as a numbered pin.](shot:notes)
 
 - If you place the note **on a body**, it travels with it.
 - If you place it **beside**, it stays on the workplane ({{ui:note.free}}).
@@ -86,19 +93,21 @@ A reference point is a bare mark in space, like a pencil mark or a layout point 
 - The tape measure can mark a point too: {{ui:camera.tapeMarkMiddle}}, the crosshair button under a measurement, puts one in its middle, in the centre of a round hole for example. And it measures from a point: the tape snaps to reference points like to corners.
 - When you drag a shape, its edges and its centre snap to a point, like they snap to other shapes ({{ui:workspace.objectSnap}}). The framing square snaps to points too.
 - Points are saved in the design, appear in no export, and are shown or hidden together with the notes by {{ui:visibility.notes}} ([[Shift]]+[[N]]).
-- An AI can mark, list and remove them with `layerling_add_reference_points`, `layerling_list_reference_points` and `layerling_remove_reference_points`.
+- Claude can mark, list and remove them too.
+
+**Guide lines:** Right-click a body and choose {{ui:contextMenu.guideLine}} to place dashed construction lines parallel to one or more edges of its top face box, with an offset in mm (positive = inwards, negative = outwards, 0 = on the edge). Each line stretches across the active plate, is never printed, and is shown or hidden together with reference points ({{ui:visibility.notes}}). Dragged and resized shapes snap with their edges and middle onto guide lines, and where two guide lines cross, that crossing acts as a snap point too. Click a guide line's orange handle to inspect or delete it, or use {{ui:contextMenu.removeAllGuideLines}}. Claude can add, list and remove them too.
 
 ## Reference images
 
 A reference image is a picture to line parts up on: lay a photo of a circuit board on the floor of its case, and place the standoffs, holes and connector cut-outs right on it. It is a guide, not a body: it is never printed, never exported (STL, 3MF, OBJ, STEP, SVG), never part of a group, a bundle or a cut, and the print estimate leaves it out.
 
-- Open {{ui:editor.import}} and choose {{ui:import.referenceImage}}, then a PNG, JPG, WebP, GIF or BMP picture. It lands on the workplane - on the plate, or on the face you set the workplane on - with its longer side 100 mm, half see-through.
+- Open {{ui:editor.import}} and choose {{ui:import.referenceImage}}, then a PNG, JPG, WebP, GIF or BMP picture. It lands on the workplane - on the plate, or on the face you set the workplane on - with its longer side 100 mm, 40 % see-through.
 - Move, turn and resize it with its handles like any shape. A body in front of it is picked first, so working on top of it does not grab the picture.
 - {{ui:referenceImage.seeThrough}} in its settings fades it from solid to barely there.
 - {{ui:referenceImage.calibrate}} gives it its true size, as in the sketch: click two points on the picture whose real distance you know - two mounting holes of the board, say - and type that distance in {{ui:referenceImage.distance}}. The picture keeps its proportions and its middle.
 - Lock it with the lock in the header of its settings, and it stays put: clicks then go through it to the plate. Pick it in the object list to unlock it.
 - The picture is saved once in the design file, however often it is copied or undone. A large picture makes the file larger by as much; the message when you add it says how large it is.
-- An AI adds, moves, calibrates, fades and locks one with `layerling_reference_image`. With `trace` it traces the picture into a sketch body standing on it, as the sketch's {{ui:sketch.traceImage}} does.
+- Claude adds, moves, calibrates, fades and locks one when you ask. It also traces the picture into a sketch body standing on it, as the sketch's {{ui:sketch.traceImage}} does.
 
 ## Parameters: named sizes
 

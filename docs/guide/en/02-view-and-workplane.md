@@ -29,11 +29,45 @@ There is no right mouse button on a tablet: hold a finger still on a shape or on
 
 The cube in the top left shows where you are looking. A click on one of its sides jumps to the straight view from top, bottom, front, back, left or right. A click on a corner of the cube looks at the model diagonally from that corner, and a click near an edge looks from that edge, between two sides; the spot lights up while the pointer is on it. The number keys [[1]] to [[6]] give the straight views too. Hold [[Shift]] with them and the view also zooms to the selection, as [[Shift]]+[[F]] does.
 
-Drag the cube to turn the view around, just like dragging with the right mouse button. With nothing selected, the arrow keys turn the view as well: 15° a press, 90° with [[Shift]]. They turn the model the way they point - [[→]] turns its front to the right, [[↑]] tilts its front upwards. With [[Ctrl]] held, the arrows slide the view across the screen instead: a tenth of the picture a press, half of it with [[Shift]] as well. The model moves the way they point. If something is selected, the arrows move it; click on empty space first to turn the view. On a touch screen this works with one finger, without switching on {{ui:camera.touchRotate}}.
+Drag the cube to turn the view around, just like dragging with the right mouse button. With nothing selected, the arrow keys turn the view as well: 15° a press, 90° with [[Shift]], 1° with [[Alt]]. They turn the model the way they point - [[→]] turns its front to the right, [[↑]] tilts its front upwards. With [[Ctrl]] held, the arrows slide the view across the screen instead: a tenth of the picture a press, half of it with [[Shift]] as well. The model moves the way they point. If something is selected, the arrows move it; click on empty space first to turn the view. On a touch screen this works with one finger, without switching on {{ui:camera.touchRotate}}.
+
+What follows applies with {{ui:workspace.viewCubeLocksSideView}} switched on in the settings under {{ui:workspace.appearance}}; it is off at first. A click on a side of the cube, or one of the keys [[1]] to [[6]], also holds the view to that side, for lining parts up: the side is shown flat, without perspective, and the view does not turn; sliding and zooming still work. A lock on the corner of the cube shows it. [[Esc]], a click on the lock or the same side once more go back to the view you had before. {{ui:camera.home}}, a corner or an edge of the cube, a drag on the cube and the arrow keys end it too, without going back.
 
 ### The camera bar
 
-At the left edge is a narrow bar. From the top:
+At the left edge is a narrow bar. Every button, from the top, at a glance; the button above the table prints the table on one sheet to keep next to the computer, or saves it as a PDF:
+
+{{print-table}}
+
+| | Button | What it does | Key |
+|---|---|---|---|
+| {{icon:house}} | {{ui:camera.home}} | The whole scene in view | [[Home]] |
+| {{icon:crosshair}} | {{ui:camera.focusSelection}} | Zooms to the selection; with nothing selected, the whole scene | [[F]] |
+| {{icon:plus}} | {{ui:camera.zoomIn}} | Zooms in a step | [[+]] |
+| {{icon:minus}} | {{ui:camera.zoomOut}} | Zooms out a step | [[−]] |
+| {{icon:rotate-3d}} | {{ui:camera.touchRotate}} | One finger turns the view, also on a shape (touch screens only) |  |
+| {{icon:pointer}} | {{ui:camera.touchHandles.all}} | Which handles a finger reaches: all, moving, size, turning or none (touch screens only) |  |
+| {{icon:cuboid}} | {{ui:camera.orthographic}} | Flat view without perspective, or back | [[O]] |
+| {{icon:picture-in-picture-2}} | {{ui:camera.secondView}} | A second view in a window of its own |  |
+| {{icon:ViewScrollbarsIcon}} | {{ui:camera.showScrollbars}} | Scrollbars that slide the view |  |
+| {{icon:GridEyeIcon}} | {{ui:camera.hideWorkplane}} | Hides the plate and its grid, to look from below |  |
+| {{icon:sliders-vertical}} | {{ui:detail.title}} | How much is drawn around the model: notes, dimensions, grid and more | [[V]] held shows all |
+| {{icon:panels-top-left}} | {{ui:camera.placeWorkplane}} | Puts the workplane on a face | [[W]] |
+| {{icon:square-dashed-mouse-pointer}} | {{ui:camera.sketchFromFace}} | A sketch from the outline of a face you click |  |
+| {{icon:scan}} | {{ui:camera.sketchFromOutline}} | A sketch from the outline of the selection |  |
+| {{icon:scan-eye}} | {{ui:camera.lookOntoWorkplane}} | Turns the view square onto the workplane | [[P]] |
+| {{icon:eye}} | {{ui:camera.hideFaceWorkplane}} | Hides the workplane on a face (only while it is not in its normal place on the base plate) |  |
+| {{icon:arrow-down-to-line}} | {{ui:camera.resetWorkplane}} | Puts the workplane back on the base plate (only while it is not in its normal place there) | [[Alt]]+[[W]] |
+| {{icon:slice}} | {{ui:camera.sectionView}} | Cuts the view open to look inside |  |
+| {{icon:ruler-dimension-line}} | {{ui:camera.tapeTools}} | Measures between points and edges |  |
+| {{icon:FramingSquareIcon}} | {{ui:camera.cornerRulerTool}} | Lays a framing square with a scale at a corner |  |
+| {{icon:ProtractorIcon}} | {{ui:camera.protractor}} | Measures an angle between points or faces, or of a line against the axes |  |
+| {{icon:ToolbarNoteIcon}} | {{ui:editor.tool.note}} | Places a note on the design | [[N]] |
+| {{icon:eye}} | {{ui:visibility.notes}} | Shows or hides the notes and reference points | [[Shift]]+[[N]] |
+
+Some buttons show only where they can be used: the two for fingers on a touch screen, the second view on a computer, and the eye and the arrow of the workplane while it is not in its normal place on the base plate. With {{ui:workspace.measureBar}} on, the tape measure, the framing square and the protractor stand in a bar of their own instead (the section view moves there too only when the view bar is hidden).
+
+In more detail:
 
 - {{ui:camera.home}} brings the whole scene back into view. The key is [[Home]]; [[F]] does it too when nothing is selected.
 - {{ui:camera.focusSelection}} zooms to the selection ([[F]] or [[Shift]]+[[F]]).
@@ -46,11 +80,13 @@ The small arrow at the very top of the bar hides it if it gets in the way.
 
 A design opens the way you left it: the angle, zoom and position of the view are kept with it in this browser, so you continue where you stopped, also after going Home or closing the page. A saved file (.lyl) carries the view along, so it opens in it elsewhere too. The view is not part of the undo history.
 
-You can also keep four views of your own in each design. [[Shift]]+[[7]], [[Shift]]+[[8]], [[Shift]]+[[9]] or [[Shift]]+[[0]] saves the view exactly as it is - angle, position, zoom, and flat or perspective - under that key, and the key alone ([[7]], [[8]], [[9]] or [[0]]) brings it back. A message at the bottom confirms the save; saving again under the same key replaces the view. Like the view above, the saved views stay with the design in this browser and travel in a saved file (.lyl), and they are not part of the undo history.
+You can also keep four views of your own in each design. [[Shift]]+[[7]], [[Shift]]+[[8]], [[Shift]]+[[9]] or [[Shift]]+[[0]] saves the view exactly as it is - angle, position, zoom, and flat or perspective - under that key, and the key alone ([[7]], [[8]], [[9]] or [[0]]) brings it back. A message at the top left confirms the save; saving again under the same key replaces the view. Like the view above, the saved views stay with the design in this browser and travel in a saved file (.lyl), and they are not part of the undo history.
 
 ## Looking inside: the section view
 
 {{ui:camera.sectionView}}, the last button in the bar (the cut tool), cuts the view open along a plane so you can check walls, cavities and parts that fit into each other. Nothing is cut for real: the design, its files and every export stay whole. Where the plane goes through a solid, the cut is filled with the colour of the body a little darker, and a hole inside it stays empty, so you can tell solid from hollow; the filled face appears a moment after the plane stops moving. Under {{ui:camera.sectionCutFace}} you choose how the cut looks: {{ui:camera.sectionCutFaceHatch}}, the start, hatches it like a drawing, and a body that lies inside another is hatched the other way, so the two stand apart; {{ui:camera.sectionCutFaceFill}} fills it plain; {{ui:camera.sectionCutFaceOpen}} leaves it open, and you look into the skin of the body. The choice holds for every design.
+
+![The Section view tool window beside a body cut open along the X axis: the cut shows the hole inside.](shot:section-view)
 
 - Choose the axis the plane stands across: X (width), Y (depth) or Z (height), as in the position fields. The plane starts in the middle of your design.
 - {{ui:camera.sectionOrientation}} sets what these axes follow. {{ui:camera.sectionOrientationWorld}} takes the design's axes. {{ui:camera.sectionOrientationWorkplane}} takes the workplane's: Z then cuts parallel to it, X and Y square to it, and the position counts from its origin. With the workplane on a sloped face you cut parallel to that face, and the cut moves along when you move the workplane. {{ui:camera.sectionOrientationView}} turns the plane to face the screen: it takes away what lies in front, and the slider pushes it deeper into the design along your line of sight, for example to reach a buried part and click it. After turning the view, click it again and the cut follows the new view.
@@ -73,7 +109,7 @@ New shapes align with the workplane. At first that is the base plate with the gr
 2. Move the mouse over a face of a body. It lights up.
 3. A click puts the workplane there. Everything you add now sits on that face.
 
-Click on the empty plate instead, and the workplane lies flat at the spot you clicked, on the snap grid. New shapes and a finished sketch, a revolved one too, then appear there rather than in the middle of the plate. While the workplane lies flat on the plate like this, the plate shows only its outline: two grids in the same plane would make a flickering pattern.
+Click on the empty plate instead, and the workplane is the normal one again: the whole plate with its grid, the origin in the middle. Hold [[Alt]] while you click, and the workplane lies flat at the spot you clicked, on the snap grid. New shapes and a finished sketch, a revolved one too, then appear there rather than in the middle of the plate. While the workplane lies flat on the plate like this, the plate shows only its outline: two grids in the same plane would make a flickering pattern.
 
 On a face the origin of the workplane otherwise snaps to the grid. Click close to a corner of the face and it sits exactly on that corner. Close to an edge it lies on the edge, and the grid lines up with it; that is how you choose the angle of the grid on purpose. Without a corner or an edge, the grid on a lying face runs parallel to the body, so on a turned box it is turned with it.
 
@@ -102,12 +138,14 @@ Beside {{ui:inspector.snapGrid}} at the bottom of the properties window, the swi
 
 When a design holds more than one plate can print, a box with its lid and inserts for example, it can have several build plates. Click {{ui:editor.tool.buildPlates}} in the {{ui:editor.group.print}} group, or choose {{ui:plates.moveTo}} in the menu of a right click on a body. A bar appears at the foot of the view with one button per plate; the number on it says how many bodies stand on the plate.
 
+![Two build plates side by side, with one body on each.](shot:build-plates)
+
 - Every plate is as large as the workplane, and the plates lie side by side to the right of the first one, 20 mm apart. A body belongs to the plate the middle of its footprint stands on, so dragging it across puts it on the other plate. A design holds up to 12 plates.
 - A click on a plate in the bar looks at it, and new shapes and imported files then land on it. {{ui:plates.showAll}} looks at all of them. A double click on a plate, or {{ui:plates.rename}}, gives it a name such as "Lid", which is written on the plate.
 - {{ui:plates.moveLeft}} and {{ui:plates.moveRight}} change the order, the bodies moving with their plate. {{ui:plates.remove}} takes the active plate away; its bodies go onto the first plate at the same spot.
 - {{ui:plates.arrange}} lays the selected bodies, or all of them, out row by row on the plates, the largest first, 5 mm apart, and adds plates while they are needed. A body larger than a plate stays where it is.
 - With a printer chosen, every body is checked against its own plate, and the build height counts from the lowest body on that plate. A plate with a body that does not fit shows its number in red.
-- In the properties, X counts from the middle of the body's own plate.
+- In the properties, X and Y count from the middle of the body's own plate.
 
 The export window then offers {{ui:export.plates}}: all plates in one file, side by side as in the design, or a single plate, set where the first plate is. A slicer opens every file as one plate, so to print the plates one after another, export them one at a time. Moving bodies between plates and arranging them can be undone; adding, naming, ordering and removing plates is kept with the design but not undone.
 
@@ -145,7 +183,7 @@ The sketch view has its own colours: {{ui:workspace.sketchBackground}} for the w
 
 ![The settings under Appearance: background and workplane colours for the light theme, and the switch for edge lines on all bodies.](shot:settings-appearance)
 
-![The editor in the dark colour scheme. You set the colour scheme at the top right: System, Light, Dark or Graphite.](shot:editor-dark)
+![The editor in the dark colour scheme. You set the colour scheme at the top right: System, Light, Silver, Dark or Graphite.](shot:editor-dark)
 
 ### Appearance: axis arrows and edge lines
 
@@ -203,7 +241,7 @@ Under {{ui:workspace.customSnapGrids}} in the same place you add snap steps of y
 
 ### Workplane: grid
 
-{{ui:workspace.showGrid}} shows or hides the grid on the plate. {{ui:workspace.gridBlockSize}} sets the spacing of its lines, and {{ui:workspace.gridMajorEvery}} whether the darker line comes every 5 or every 10 grid steps; {{ui:workspace.gridMajorColor}} gives that line a colour of its own, and the centre cross and the plate border take it too. {{ui:workspace.gridColor}} is the colour of the ordinary lines.
+{{ui:workspace.showGrid}} shows or hides the grid on the plate. {{ui:workspace.gridBlockSize}} sets the spacing of its lines, and {{ui:workspace.gridMajorEvery}} whether the darker line comes every 5 or every 10 grid steps; {{ui:workspace.gridMajorColor}} gives that line a colour of its own, and the plate border takes it too, as does the centre cross while the {{ui:workspace.showAxes}} are switched off. {{ui:workspace.gridColor}} is the colour of the ordinary lines.
 
 Every line of the grid grows wider as you zoom in, and stays visible as you zoom out. If that is too much for you, switch off {{ui:workspace.gridLinesGrow}} and the lines stay one pixel wide at every zoom, as in the sketch.
 
@@ -211,7 +249,7 @@ If the grid has disappeared, say because a colour was set to that of the plate, 
 
 ### Shape defaults
 
-Under {{ui:workspace.shapeDefaults}} you choose a shape with {{ui:workspace.shape}} and set how it starts when you add it: its width, length and height. {{ui:workspace.useAppDefaults}} takes the shape back to what the app starts it with. Shapes with settings of their own show them under {{ui:workspace.shapeDetails}}. The values apply to new shapes, not to those already on the plate. {{ui:workspace.customLimit}} sets a ceiling of your own for how large the handles and the properties may make that shape; left blank, the usual limits stay.
+Under {{ui:workspace.shapeDefaults}} you choose a shape with {{ui:workspace.shape}} and set how it starts when you add it: its colour, width, length and height. The colour is the same one that {{ui:inspector.saveDefaults}} in the shape's properties keeps. {{ui:workspace.useAppDefaults}} takes the shape back to what the app starts it with. Shapes with settings of their own show them under {{ui:workspace.shapeDetails}}. The values apply to new shapes, not to those already on the plate. {{ui:workspace.customLimit}} sets a ceiling of your own for how large the handles and the properties may make that shape; left blank, the usual limits stay.
 
 ### Saved history
 

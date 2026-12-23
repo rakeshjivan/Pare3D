@@ -1,10 +1,22 @@
+import { flaredHalfExtents } from "@/lib/flaredShapeGeometry";
 import type { OcctKernel, ShapeHandle } from "occt-wasm";
-import type { WorkplaneShape } from "@/types/layerling";
-import { shapeDepth, shapeHasShapeDeform, shapeWidth } from "@/lib/workplaneShapes";
+import type { TagCable, WorkplaneShape } from "@/types/layerling";
+import { normalizeTagCable, tagCableCircle } from "@/lib/tagCable";
+import { textLetterOffset } from "@/lib/textGeometry";
+import { flushPocketShape, textBackSection, textEdgeExportPieces } from "@/lib/textFill";
+import { textHasEdge } from "@/lib/textEdge";
+import { facetedSolid } from "@/lib/facetedSolid";
+import { loadedManifoldRuntime } from "@/lib/manifoldHandle";
+import type { CadModifierProfilePart } from "@/lib/cadModifierTypes";
+import { preservesEdgeTreatmentSize, shapeDepth, shapeHasShapeDeform, shapeWidth } from "@/lib/workplaneShapes";
 import { cadBrepTransformForShape, cadModifierPrimitiveForAnalyticShape } from "@/lib/cadBakeMetadata";
 import { torusSolid } from "@/lib/cadTorus";
+import { boxFrameSolid } from "@/lib/cadBoxFrame";
+import { shapeBoxFrame } from "@/lib/boxFrame";
+import { shapeCylinderSlice } from "@/lib/cylinderAngle";
 import { dropOcctKernel, loadBrepWithOcct, occtKernel, type Brep, type BrepSolid } from "@/lib/brepKernel";
-import { asDesignedRound, cadModifierEnclosureForShape, cadModifierGridfinityForShape, cadModifierHelicalGearForShape, cadModifierHirthForShape, cadModifierProfileForShape, cadModifierSpringForShape, cadModifierThreadForShape, textGlyphProfiles } from "@/lib/cadProfileExtrusion";
+import { energyChainPartSolid } from "@/lib/energyChainSolid";
+import { asDesignedRound, cadModifierEnclosureForShape, cadModifierGridfinityForShape, cadModifierHelicalGearForShape, cadModifierHirthForShape, cadModifierEnergyChainForShape, cadModifierProfileForShape, cadModifierSpringForShape, cadModifierThreadForShape, textGlyphProfiles } from "@/lib/cadProfileExtrusion";
 import { threadPartSolid } from "@/lib/threadSolid";
 import { springPartSolid } from "@/lib/springSolid";
 import { helicalGearPartSolid } from "@/lib/gearSolid";
@@ -14,11 +26,18 @@ import { enclosurePartSolid } from "@/lib/enclosureSolid";
 import { profileExtrusionSolid } from "@/lib/cadProfileSolid";
 import { applyCadTransform, isCadModifierWasmMemoryFault } from "@/lib/cadModifierRuntime";
 import { hingeWorldParts } from "@/lib/hingeParts";
-import { restoreGroupedChildren } from "@/lib/editorBooleans";
+import { expandBundles, exportBundleScopeOf, groupOpensAsDrawn, restoreGroupedChildren, splitBoreTube } from "@/lib/editorBooleans";
 import { groupShowsPartColors } from "@/lib/groupColors";
-import { meshForShape } from "@/lib/editorMeshCore";
+import { groupIsResized, localGroupBounds, meshForShape, type MeshData } from "@/lib/editorMeshCore";
+import { groupedContentScale } from "@/lib/groupScale";
 import { shapeDrillPointAngle, shapeDrillPointLength } from "@/lib/drillPoint";
+import { shapeFlare } from "@/lib/shapeFlare";
+import { shapeCornerReliefDiameter } from "@/lib/cornerRelief";
+import { normalizeHexColor } from "@/lib/coloredImport";
 import { exactMeshFreeformShare, exactSolidFromMesh } from "@/lib/cadMeshExact";
+import { fromBrepSafe } from "@/lib/cadBrepSafety";
+import { checkedFuse, checkedHoleCut, cutHoldsWhatItShould, joinHoldsAll, quickToShare } from "@/lib/cadFuzzyCut";
+import { meshFaceComponents, withCavitiesJoined } from "@/lib/meshPartCount";
 
 /**
  * Why a body did not go into the STEP file, in a word the editor can say in the user's language
@@ -81,7 +100,7 @@ function unsupportedReason(): string {
  *   ist danach kein Quader mehr, sondern ein Netz, und ein Netz kann STEP
  *   nicht tragen - obwohl die exakte Form die ganze Zeit danebenlag.
  */
-export type StepSource = "primitive" | "imported" | "baked" | "profile" | "thread" | "spring" | "helicalGear" | "gridfinity" | "hirth" | "enclosure" | "unsupported";
+export type StepSource = "primitive" | "imported" | "baked" | "profile" | "thread" | "spring" | "helicalGear" | "gridfinity" | "hirth" | "energyChain" | "enclosure" | "unsupported";
 
 function hasExactProfile(shape: WorkplaneShape) {
   try {
@@ -123,6 +142,14 @@ function hasExactHirth(shape: WorkplaneShape) {
   }
 }
 
+function hasExactEnergyChain(shape: WorkplaneShape) {
+  try {
+    return cadModifierEnergyChainForShape(shape) !== null;
+  } catch {
+    return false;
+  }
+}
+
 function hasExactEnclosure(shape: WorkplaneShape) {
   try {
     return cadModifierEnclosureForShape(shape) !== null;
@@ -143,6 +170,15 @@ function hasExactGridfinity(shape: WorkplaneShape) {
  * A torus as the exact body the edge tool gets: the kernel's torus, a spindle torus where the tube is wider than the
  * ring (#2187), also after an offset, which only changes its tube. Null for one the height squashes, which is a mesh.
  */
+function exactBoxFramePart(shape: WorkplaneShape) {
+  if ((shape.kind !== "box" && shape.kind !== "roundedBox") || shape.cadBrep || !shapeBoxFrame(shape)) return null;
+  try {
+    return cadModifierPrimitiveForAnalyticShape(shape);
+  } catch {
+    return null;
+  }
+}
+
 function exactTorusPart(shape: WorkplaneShape) {
   if (shape.kind !== "torus" || shape.cadBrep) return null;
   try {
@@ -168,8 +204,16 @@ export function stepSourceForShape(shape: WorkplaneShape): StepSource {
   const oval = (shape.kind === "cylinder" || shape.kind === "cone") && Math.abs(shapeWidth(shape) - shapeDepth(shape)) >= SIZE_EPS;
   // A drilled hole (Discussion #621) is no plain cylinder: it goes out turned from its section, the drill point with it.
   const drilled = shapeDrillPointAngle(shape) !== undefined;
-  if (EXACT_KINDS.has(shape.kind) && !oval && !drilled) return "primitive";
-  if (exactTorusPart(shape)) return "primitive";
+  // A box hole with corner relief (Discussion #2296) goes out as its outline pushed up.
+  const relieved = shapeCornerReliefDiameter(shape) > 0;
+  // A box with a rounded radius (only older files carry one) is drawn round, not as the kernel's sharp box.
+  const roundedLegacyBox = shape.kind === "box" && (shape.radius ?? 0) > 0;
+  // A slice of a cylinder goes out as its outline pushed up.
+  const sliced = shapeCylinderSlice(shape) !== undefined;
+  // A flared shape (shapeFlare.ts) goes out as its outline pushed up with the flare run out from its walls.
+  const flared = shapeFlare(shape) !== null;
+  if (EXACT_KINDS.has(shape.kind) && !oval && !drilled && !relieved && !roundedLegacyBox && !sliced && !flared) return "primitive";
+  if (exactTorusPart(shape) || exactBoxFramePart(shape)) return "primitive";
   if (shape.cadBrep) return "baked";
   if (hasExactProfile(shape)) return "profile";
   if (hasExactThread(shape)) return "thread";
@@ -177,9 +221,10 @@ export function stepSourceForShape(shape: WorkplaneShape): StepSource {
   if (hasExactHelicalGear(shape)) return "helicalGear";
   if (hasExactGridfinity(shape)) return "gridfinity";
   if (hasExactHirth(shape)) return "hirth";
+  if (hasExactEnergyChain(shape)) return "energyChain";
   if (hasExactEnclosure(shape)) return "enclosure";
   // An oval cylinder or cone without a profile: the builder says why it is skipped.
-  if (EXACT_KINDS.has(shape.kind)) return "primitive";
+  if (EXACT_KINDS.has(shape.kind) && !roundedLegacyBox && !sliced) return "primitive";
   return "unsupported";
 }
 
@@ -194,17 +239,36 @@ export function shapeYawDegrees(shape: WorkplaneShape): number {
   // Tipped about Z first, the yaw decides where a round body points (meshYawDegrees).
   const tippedAboutZ = Math.abs(shape.rotationZ ?? 0) > 1e-9;
   // A taper or a lean follows the body's own axes, so the yaw stays (meshYawDegrees, #504).
-  return round && circular && !tippedAboutZ && !shapeHasShapeDeform(shape) ? 0 : shape.rotation;
+  // A slice of a cylinder has a front and a back: its yaw is the way it points.
+  return round && circular && !tippedAboutZ && !shapeHasShapeDeform(shape) && shapeCylinderSlice(shape) === undefined ? 0 : shape.rotation;
 }
 
-type BuildOutcome = { solid: BrepSolid } | { skip: string };
+type BuildOutcome = { solid: BrepSolid; knownNonSpeckSolid?: true } | { skip: string };
 
 // Builds the shape in Layerling's Y-up world frame (Y is the vertical/height
 // axis). The caller converts the whole assembly to CAD Z-up afterwards.
 function buildExactSolid(brep: Brep, shape: WorkplaneShape): BuildOutcome {
   // A torus is built and placed by the kernel, as the CAD worker does it; its part carries the placement.
   const torus = exactTorusPart(shape);
-  if (torus) return buildPlacedBody(brep, torus, (kernel) => torusSolid(kernel, torus.majorRadius, torus.minorRadius), "torus");
+  if (torus) {
+    // OCCT's STEP writer corrupts a revolved circle that crosses the revolution axis (spindle torus, 0 < R < r):
+    // whole spindles read back self-intersecting, partial-section spindles drop their wall (0 volume), and hollow
+    // spindles come back with the wrong volume. Converting via the identity generalTransform writes exact B-splines;
+    // regular ring/horn tori keep their analytic TOROIDAL_SURFACE.
+    const isSpindle = torus.majorRadius < torus.minorRadius && torus.majorRadius > torus.minorRadius * 1e-9;
+    return buildPlacedBody(brep, torus, (kernel) => {
+      const built = torusSolid(kernel, torus.majorRadius, torus.minorRadius, torus.sectionAngle, torus.cavityRadius, torus.ringAngle);
+      if (!isSpindle) return built;
+      const converted = kernel.generalTransform(built, IDENTITY_CAD_TRANSFORM);
+      return kernel.isValid(converted) ? converted : built;
+    }, "torus");
+  }
+  // An open box frame is built and placed by the kernel, as the CAD worker does it.
+  const framed = exactBoxFramePart(shape);
+  if (framed?.kind === "box" && framed.frame) {
+    const opening = framed.frame;
+    return buildPlacedBody(brep, framed, (kernel) => boxFrameSolid(kernel, framed.width, framed.depth, framed.height, opening), "box frame");
+  }
   const width = shapeWidth(shape);
   const depth = shapeDepth(shape);
   const height = shape.height;
@@ -240,9 +304,19 @@ function buildExactSolid(brep: Brep, shape: WorkplaneShape): BuildOutcome {
       }
       // Honor the resized footprint (width) while keeping the shape's own
       // top/base radius ratio, so a truncated cone stays truncated after resize.
-      const baseRadius = width / 2;
-      const topScale = shape.baseRadius ? (shape.topRadius ?? 0) / shape.baseRadius : 0;
-      solid = brep.cone(baseRadius, baseRadius * topScale, height, { axis: [0, 1, 0], centered: true });
+      // Without a base radius of its own the top radius is the one drawn, in millimetres (cadBakeMetadata.ts).
+      // A base radius of 0 is a cone on its tip, as it is drawn; taken as "none" it went out as a full cylinder.
+      const baseRadius = shape.baseRadius === 0 ? 0 : width / 2;
+      const topRadius = Math.max(0, shape.baseRadius ? baseRadius * ((shape.topRadius ?? 0) / shape.baseRadius) : (shape.topRadius ?? 0));
+      if (!(baseRadius > SIZE_EPS || topRadius > SIZE_EPS)) {
+        return { skip: "cone has zero radius" };
+      }
+      // Mirrored top to bottom the cone stands on its small end, as the editor draws it: built along the axis the
+      // other way round. A box, a ball and a round cylinder are the same mirrored, and so is a cone left to right.
+      // The kernel refuses a cone of two equal radii: that one is a cylinder.
+      solid = Math.abs(baseRadius - topRadius) < SIZE_EPS
+        ? brep.cylinder(baseRadius, height, { axis: [0, 1, 0], centered: true })
+        : brep.cone(baseRadius, topRadius, height, { axis: [0, shape.mirrorY ? -1 : 1, 0], centered: true });
       break;
     }
     default:
@@ -274,13 +348,20 @@ function toCadZUp(brep: Brep, solid: BrepSolid): BrepSolid {
 // only genuinely non-uniform resize falls back to applyMatrix, which validly
 // turns the affected primitives into B-splines. The shared toCadZUp applies the
 // final Y-up→Z-up flip afterwards, as for primitives.
-async function buildImportedBody(brep: Brep, shape: WorkplaneShape): Promise<BuildOutcome> {
+async function buildImportedBody(brep: Brep, shape: WorkplaneShape, cache?: Map<string, BrepSolid | null>): Promise<BuildOutcome> {
   const mesh = shape.importedMesh;
   if (!mesh?.brepStep) {
     return { skip: "imported mesh has no B-Rep source; re-import as STEP to round-trip" };
   }
-  const imported = await brep.importSTEP(new Blob([mesh.brepStep]));
-  if (!imported.ok) {
+  let body: BrepSolid | null;
+  if (cache && cache.has(mesh.brepStep)) {
+    body = cache.get(mesh.brepStep)!;
+  } else {
+    const imported = await brep.importSTEP(new Blob([mesh.brepStep]));
+    body = imported.ok ? imported.value as unknown as BrepSolid : null;
+    if (cache) cache.set(mesh.brepStep, body);
+  }
+  if (!body) {
     return { skip: "stored B-Rep failed to re-import" };
   }
 
@@ -288,7 +369,6 @@ async function buildImportedBody(brep: Brep, shape: WorkplaneShape): Promise<Bui
   const sx = shapeWidth(shape) / Math.max(0.001, mesh.baseWidth);
   const sy = h / Math.max(0.001, mesh.baseHeight);
   const sz = shapeDepth(shape) / Math.max(0.001, mesh.baseDepth);
-  let body = imported.value as unknown as BrepSolid;
 
   if (Math.abs(sx - sy) < 1e-6 && Math.abs(sy - sz) < 1e-6) {
     if (Math.abs(sx - 1) > 1e-6) body = brep.scale(body, sx);
@@ -331,7 +411,7 @@ function buildBakedBody(brep: Brep, shape: WorkplaneShape): BuildOutcome {
 
   // Placed with the kernel as the CAD worker places it: brepjs' applyMatrix always takes the
   // general transform, and a body that was only moved went out with every face a B-spline.
-  return buildPlacedBody(brep, { transform: cadBrepTransformForShape(shape) }, (kernel) => kernel.fromBREP(stored), "stored B-Rep");
+  return buildPlacedBody(brep, { transform: cadBrepTransformForShape(shape) }, (kernel) => fromBrepSafe(kernel, stored), "stored B-Rep");
 }
 
 /**
@@ -347,12 +427,13 @@ function buildProfileBody(brep: Brep, shape: WorkplaneShape): BuildOutcome {
 }
 
 /** Lets the kernel's handles go; a handle already released is no reason to lose the export. */
-function releaseKernelHandles(kernel: OcctKernel, handles: Array<ShapeHandle | null>) {
+export function releaseKernelHandles(kernel: OcctKernel, handles: Array<ShapeHandle | null>) {
   for (const handle of new Set(handles)) {
     if (handle === null) continue;
     try {
       kernel.release(handle);
-    } catch {
+    } catch (error) {
+      throwIfKernelBroken(error);
       // Already gone.
     }
   }
@@ -377,6 +458,31 @@ function releaseKernelSince(kernel: OcctKernel, mark: number) {
   }
 }
 
+const IDENTITY_CAD_TRANSFORM = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0];
+
+/**
+ * OpenCascade's STEP writer leaves a Geom_OffsetCurve or Geom_OffsetSurface without the curve it is offset from, so a
+ * body built with offsetWire2D (a stroked, widened or inset sketch, a hollowed curved prism, a stroked sketch loft, a
+ * curved lid) read back without its walls or with a wrong volume (#2128 saw it for widened text). Only a body that
+ * holds such a curve or surface goes through the general transform, with nothing changed, which makes B-splines of
+ * them; every other body keeps its planes and cylinders, and the bodies the edge tool works on are not touched.
+ */
+function hasStepOffsetGeometry(kernel: OcctKernel, shape: ShapeHandle): boolean {
+  return kernel.getSubShapes(shape, "edge").some((edge) => kernel.curveType(edge) === "offset")
+    || kernel.getSubShapes(shape, "face").some((face) => kernel.surfaceType(face) === "offset");
+}
+
+function withoutStepOffsetGeometry(kernel: OcctKernel, shape: ShapeHandle): ShapeHandle {
+  if (!hasStepOffsetGeometry(kernel, shape)) return shape;
+  const converted = kernel.generalTransform(shape, IDENTITY_CAD_TRANSFORM);
+  return kernel.isValid(converted) ? converted : shape;
+}
+
+/** Determinant of the linear 3x3 part of a row-major 3x4 CAD transform matrix. */
+function transformDeterminant3x4(t: readonly number[]): number {
+  return t[0] * (t[5] * t[10] - t[6] * t[9]) - t[1] * (t[4] * t[10] - t[6] * t[8]) + t[2] * (t[4] * t[9] - t[5] * t[8]);
+}
+
 /** A part's exact body in its own frame, placed and handed over as the CAD worker does. */
 function buildPlacedBody(brep: Brep, part: { transform?: number[] } | null, build: (kernel: OcctKernel) => ShapeHandle, what = "exact body"): BuildOutcome {
   const kernel = occtKernel();
@@ -389,7 +495,7 @@ function buildPlacedBody(brep: Brep, part: { transform?: number[] } | null, buil
   let text: string;
   try {
     const local = build(kernel);
-    const placed = applyCadTransform(kernel, local, part.transform);
+    const placed = withoutStepOffsetGeometry(kernel, applyCadTransform(kernel, local, part.transform));
     text = kernel.toBREP(placed);
   } catch (error) {
     throwIfKernelBroken(error);
@@ -413,10 +519,22 @@ const EXACT_EXPORT_BUDGET_MS = 60_000;
 const EXACT_EXPORT_MESH_BUDGET_MS = 20_000;
 /** A denser mesh is left out: Make exact in the editor takes up to 400,000 triangles with more time. */
 const EXACT_EXPORT_TRIANGLE_LIMIT = 200_000;
+/** Corners of a mesh this close are one, when its loose pieces are told apart: as fine as Make exact welds them. */
+const MESH_PIECE_TOLERANCE = 1e-4;
 const FREEFORM_REASON = "mostly free-form mesh";
 const MESH_NOT_EXACT_REASON = "mesh not made exact";
 
-export type ExactExportBudget = { until: number };
+type CachedEnergyChainSolid = { handle: ShapeHandle; hasOffset: boolean; volume: number };
+
+export type ExactExportBudget = {
+  until: number;
+  importedStepCache?: Map<string, BrepSolid | null>;
+  energyChainCache?: Map<string, CachedEnergyChainSolid | { skip: string }>;
+  /** Memoizes openedPartDiffers per (group, part) within one export. */
+  differsCache?: WeakMap<WorkplaneShape, WeakMap<WorkplaneShape, boolean>>;
+  /** How the cut group being built takes the stretch of what it holds (buildOpenableGroupScope); unset outside of one. */
+  stretching?: { whole: boolean; parts: number };
+};
 
 /**
  * An imported mesh (STL, OBJ, 3MF, the mesh of a cut) made exact for the file, as Make exact does in the editor: its
@@ -434,12 +552,55 @@ function buildMeshMadeExact(brep: Brep, shape: WorkplaneShape, budget: ExactExpo
   mesh.vertices.forEach((vertex, index) => positions.set(vertex, index * 3));
   const indices = new Uint32Array(mesh.faces.length * 3);
   mesh.faces.forEach((face, index) => indices.set(face, index * 3));
-  let solid: ShapeHandle | null = null;
+  // One mesh can hold several bodies (the four corner posts a lid gives a bin, issue #2792), and only one body at a
+  // time closes into a solid: each loose piece is made exact on its own, a closed cavity with the body round it.
+  const pieces = withCavitiesJoined(mesh, meshFaceComponents(mesh, MESH_PIECE_TOLERANCE), MESH_PIECE_TOLERANCE);
+  const until = performance.now() + Math.min(EXACT_EXPORT_MESH_BUDGET_MS, left);
+  const handles: ShapeHandle[] = [];
+  // Reuse a vertex-index remap array across pieces so each loose piece only passes its own vertices to exactSolidFromMesh
+  // instead of re-welding the entire mesh's vertex buffer once per piece.
+  const remap = pieces.length > 1 ? new Int32Array(mesh.vertices.length).fill(-1) : null;
+  const touched: number[] = [];
   try {
-    const exact = exactSolidFromMesh(kernel, positions, indices, { budgetMs: Math.min(EXACT_EXPORT_MESH_BUDGET_MS, left), refuseFreeform: true, maxTriangles: EXACT_EXPORT_TRIANGLE_LIMIT });
-    if (!exact) return { skip: `${MESH_NOT_EXACT_REASON}: its faces did not close into a solid` };
-    solid = exact.solid;
-    const text = kernel.toBREP(exact.solid);
+    for (const piece of pieces.length > 1 ? pieces : [null]) {
+      const budgetMs = until - performance.now();
+      if (budgetMs <= 0) return { skip: `${MESH_NOT_EXACT_REASON}: its ${pieces.length} pieces took too long` };
+      let piecePositions: Float64Array = positions;
+      let corners: Uint32Array = indices;
+      if (piece && remap) {
+        corners = new Uint32Array(piece.length * 3);
+        touched.length = 0;
+        let out = 0;
+        for (let p = 0; p < piece.length; p += 1) {
+          const face = mesh.faces[piece[p]];
+          for (let c = 0; c < 3; c += 1) {
+            const vi = face[c];
+            let local = remap[vi];
+            if (local === -1) {
+              local = touched.length;
+              remap[vi] = local;
+              touched.push(vi);
+            }
+            corners[out++] = local;
+          }
+        }
+        piecePositions = new Float64Array(touched.length * 3);
+        for (let i = 0; i < touched.length; i += 1) {
+          const vi = touched[i];
+          const src = vi * 3;
+          const dst = i * 3;
+          piecePositions[dst] = positions[src];
+          piecePositions[dst + 1] = positions[src + 1];
+          piecePositions[dst + 2] = positions[src + 2];
+          remap[vi] = -1;
+        }
+      }
+      const exact = exactSolidFromMesh(kernel, piecePositions, corners, { budgetMs, refuseFreeform: true, freeNumbers: true, maxTriangles: EXACT_EXPORT_TRIANGLE_LIMIT });
+      if (!exact) return { skip: `${MESH_NOT_EXACT_REASON}: its faces did not close into a solid` };
+      handles.push(exact.solid);
+    }
+    if (handles.length > 1) handles.push(kernel.makeCompound([...handles]));
+    const text = kernel.toBREP(handles[handles.length - 1]);
     const restored = brep.fromBREP(text);
     if (!restored.ok) return { skip: `${MESH_NOT_EXACT_REASON}: ${String(restored.error.message ?? restored.error)}` };
     return { solid: restored.value as unknown as BrepSolid };
@@ -449,14 +610,197 @@ function buildMeshMadeExact(brep: Brep, shape: WorkplaneShape, budget: ExactExpo
     if (exactMeshFreeformShare(message) !== null) return { skip: FREEFORM_REASON };
     return { skip: `${MESH_NOT_EXACT_REASON}: ${message}` };
   } finally {
-    if (occtKernel() === kernel) releaseKernelHandles(kernel, [solid]);
+    if (occtKernel() === kernel) releaseKernelHandles(kernel, handles);
+  }
+}
+
+/**
+ * The smallest body that goes into a STEP file next to others, in cubic millimetres. A speck of a few thousandths
+ * of a cubic millimetre, left over where a cut met a post, is a valid solid of no volume: Fusion 360 crashed on
+ * one (#2792), and nothing could print it.
+ */
+const STEP_BODY_MIN_VOLUME = 0.001;
+
+/** The kernel and its handle of a body, for the questions brepjs has no way to ask or answers with more than was asked. */
+function kernelBodyOf(solid: unknown): { kernel: OcctKernel; id: ShapeHandle } | null {
+  const kernel = occtKernel();
+  const id = (solid as { wrapped?: { id?: unknown } }).wrapped?.id;
+  return kernel !== null && typeof id === "number" ? { kernel, id: id as ShapeHandle } : null;
+}
+
+/** The volume alone. brepjs's measureVolume works out the centre of mass as well, which takes as long again. Null where the kernel cannot tell. */
+function volumeAlone(solid: unknown): number | null {
+  const body = kernelBodyOf(solid);
+  if (!body) return null;
+  try {
+    const volume = body.kernel.getVolume(body.id);
+    return Number.isFinite(volume) ? Math.abs(volume) : null;
+  } catch (error) {
+    throwIfKernelBroken(error);
+    return null;
+  }
+}
+
+/** How coarsely a body is meshed to see that it is no speck, in mm. */
+const SPECK_MESH_DEFLECTION = 0.1;
+
+/**
+ * Whether a rough mesh already shows that a body is far from a speck: closed, and holding more than the mesh can be off by,
+ * its area times the deflection. The kernel can take seconds over the exact volume (volumeTakesLong), and
+ * milliseconds over such a mesh. False is no answer: the exact volume is asked then. On a copy, as a mesh stays on the body.
+ */
+function clearlyNoSpeck(solid: unknown): boolean {
+  const body = kernelBodyOf(solid);
+  if (!body) return false;
+  const { kernel, id } = body;
+  let copy: ShapeHandle | null = null;
+  try {
+    copy = kernel.copy(id);
+    const { positions, indices } = kernel.tessellate(copy, { linearDeflection: SPECK_MESH_DEFLECTION, angularDeflection: 0.5 });
+    const corners = new Map<string, number>();
+    const corner = new Uint32Array(positions.length / 3);
+    for (let i = 0; i < corner.length; i += 1) {
+      const key = `${Math.round(positions[i * 3] * 1e4)},${Math.round(positions[i * 3 + 1] * 1e4)},${Math.round(positions[i * 3 + 2] * 1e4)}`;
+      const known = corners.get(key);
+      corner[i] = known ?? corners.size;
+      if (known === undefined) corners.set(key, corners.size);
+    }
+    // Every edge walked once each way: closed, and turned one way throughout.
+    const edges = new Map<number, number>();
+    let volume = 0;
+    let area = 0;
+    const [ox, oy, oz] = positions;
+    for (let i = 0; i < indices.length; i += 3) {
+      const [a, b, c] = [indices[i], indices[i + 1], indices[i + 2]];
+      const at = [corner[a], corner[b], corner[c]];
+      if (at[0] === at[1] || at[1] === at[2] || at[2] === at[0]) continue;
+      for (let side = 0; side < 3; side += 1) {
+        const [from, to] = [at[side], at[(side + 1) % 3]];
+        const key = Math.min(from, to) * corners.size + Math.max(from, to);
+        edges.set(key, (edges.get(key) ?? 0) + (from < to ? 1 : -1));
+      }
+      const ax = positions[a * 3] - ox, ay = positions[a * 3 + 1] - oy, az = positions[a * 3 + 2] - oz;
+      const bx = positions[b * 3] - ox, by = positions[b * 3 + 1] - oy, bz = positions[b * 3 + 2] - oz;
+      const cx = positions[c * 3] - ox, cy = positions[c * 3 + 1] - oy, cz = positions[c * 3 + 2] - oz;
+      volume += (ax * (by * cz - bz * cy) + ay * (bz * cx - bx * cz) + az * (bx * cy - by * cx)) / 6;
+      area += Math.hypot((by - ay) * (cz - az) - (bz - az) * (cy - ay), (bz - az) * (cx - ax) - (bx - ax) * (cz - az), (bx - ax) * (cy - ay) - (by - ay) * (cx - ax)) / 2;
+    }
+    for (const sum of edges.values()) if (sum !== 0) return false;
+    return Math.abs(volume) > 2 * SPECK_MESH_DEFLECTION * area + STEP_BODY_MIN_VOLUME * 10;
+  } catch (error) {
+    throwIfKernelBroken(error);
+    return false;
+  } finally {
+    if (copy !== null && occtKernel() === kernel) releaseKernelHandles(kernel, [copy]);
+  }
+}
+
+const ELEMENTARY_SURFACES: ReadonlySet<string> = new Set(["plane", "cylinder", "cone", "sphere", "torus"]);
+
+/**
+ * Whether the kernel takes long over the volume of a body: planes beside free-form faces, as in a plate with holes that was
+ * stretched unevenly (4 s for four holes). A body of free-form faces alone is measured faster than it is meshed.
+ */
+function volumeTakesLong(solid: unknown): boolean {
+  const body = kernelBodyOf(solid);
+  if (!body) return false;
+  const { kernel, id } = body;
+  let faces: ShapeHandle[] = [];
+  try {
+    faces = kernel.getSubShapes(id, "face");
+    const kinds = new Set<string>(faces.map((face) => kernel.surfaceType(face)));
+    return kinds.has("plane") && [...kinds].some((kind) => !ELEMENTARY_SURFACES.has(kind));
+  } catch (error) {
+    throwIfKernelBroken(error);
+    return false;
+  } finally {
+    if (occtKernel() === kernel) releaseKernelHandles(kernel, faces);
+  }
+}
+
+/**
+ * Takes the specks out of one part: those inside a part that holds several solids (it is repacked without them), or
+ * the whole part where nothing but specks is in it, which it says by returning true. A shell or a surface is no speck,
+ * nor is a volume the kernel cannot tell. The volumes are read from the solids one by one: reading a compound's makes
+ * kernel shapes that stay until the file is written.
+ */
+function dropSpecksFromPart(brep: Brep, part: { shape: Parameters<Brep["measureVolume"]>[0]; knownNonSpeckSolid?: true }): boolean {
+  if (part.knownNonSpeckSolid) {
+    const kernel = occtKernel();
+    const id = (part.shape as { wrapped?: { id?: unknown } }).wrapped?.id;
+    if (kernel !== null && typeof id === "number" && kernel.isSolid(id as ShapeHandle)) return false;
+  }
+  let solids: ReturnType<Brep["getSolids"]> = [];
+  let keep: Array<{ wrapped: unknown }> = [part.shape];
+  let replaced: typeof part.shape | null = null;
+  try {
+    const countFaces = (shape: Parameters<Brep["getFaces"]>[0]) => {
+      const faces = brep.getFaces(shape);
+      for (const face of faces) deleteSolid(face as unknown as BrepSolid);
+      return faces.length;
+    };
+    const kernel = occtKernel();
+    const id = (part.shape as { wrapped?: { id?: unknown } }).wrapped?.id;
+    solids = brep.getSolids(part.shape);
+    if (solids.length === 0) {
+      // Several shells read back from a STEP file (an imported surface-model part joined by colour, #2959) come as a
+      // compound inside a compound, and the XCAF writer writes no colour for one: put them side by side in one compound.
+      if (kernel === null || typeof id !== "number" || kernel.getShapeType(id as ShapeHandle) !== "compound") return false;
+      const shells = brep.getShells(part.shape);
+      try {
+        if (shells.length < 2) return false;
+        const looseFaces = countFaces(part.shape) > shells.reduce((sum, shell) => sum + countFaces(shell), 0);
+        if (looseFaces) return false;
+        const repacked = brep.compound(shells);
+        replaced = part.shape;
+        part.shape = repacked as typeof part.shape;
+        keep = [repacked];
+        return false;
+      } finally {
+        for (const shell of shells) deleteSolid(shell as unknown as BrepSolid);
+      }
+    }
+    const isSpeck = (solid: (typeof solids)[number]) => {
+      if (volumeTakesLong(solid) && clearlyNoSpeck(solid)) return false;
+      const volume = volumeAlone(solid);
+      return volume !== null && volume < STEP_BODY_MIN_VOLUME;
+    };
+    const kept = solids.filter((solid) => !isSpeck(solid));
+    // A boolean cut or fuse returns a compound around its single solid; leaving that wrapper in makes OCCT's XCAF
+    // writer emit a 'COMPOUND' product instead of a direct 'SOLID' product for a single-body part.
+    const wrappedSingleSolid = kept.length === 1 && solids.length === 1 && kernel !== null && typeof id === "number" && !kernel.isSolid(id as ShapeHandle);
+    // Several solids read back from a STEP file (an imported part joined by colour, #2959) come as a compound inside a
+    // compound, and the XCAF writer writes no colour for one: they are put side by side in a compound of their own.
+    const severalSolids = kept.length > 1 && kernel !== null && typeof id === "number" && kernel.getShapeType(id as ShapeHandle) === "compound";
+    if (kept.length === solids.length && !wrappedSingleSolid && !severalSolids) return false;
+    // A part with loose shells or faces beside its solids stays whole: the repacked one would have only the solids.
+    const looseFaces = countFaces(part.shape) > solids.reduce((sum, solid) => sum + countFaces(solid), 0);
+    if (looseFaces) return false;
+    if (kept.length === 0) return true;
+    const repacked = kept.length === 1 ? kept[0] : brep.compound(kept);
+    if (kept.length > 1) replaced = part.shape;
+    part.shape = repacked as typeof part.shape;
+    keep = [repacked];
+    return false;
+  } catch (error) {
+    throwIfKernelBroken(error);
+    return false;
+  } finally {
+    // What getSolids made goes now, not when the page's garbage collector finds it, but not what the part still is.
+    const kept = new Set(keep.map((solid) => solid.wrapped));
+    for (const solid of solids) {
+      if (!kept.has(solid.wrapped)) deleteSolid(solid as unknown as BrepSolid);
+    }
+    // The turned copy a compound was made from is the export's own. After its solids: brepjs lets those go with it. A
+    // single solid taken out of its wrapper is one of them, so that wrapper stays.
+    if (replaced) deleteSolid(replaced as unknown as BrepSolid);
   }
 }
 
 /** A thread, rod, screw, nut or tapped hole as its exact body, built and placed as the CAD worker does. */
 function buildThreadBody(brep: Brep, shape: WorkplaneShape): BuildOutcome {
   const part = cadModifierThreadForShape(shape);
-  return buildPlacedBody(brep, part, (kernel) => threadPartSolid(kernel, part!));
+  return buildPlacedBody(brep, part, (kernel) => threadPartSolid(kernel, part!, { retrySew: true }));
 }
 
 /** A spring as its exact body, built and placed as the CAD worker does. */
@@ -477,6 +821,61 @@ function buildHirthBody(brep: Brep, shape: WorkplaneShape): BuildOutcome {
   return buildPlacedBody(brep, part, (kernel) => hirthPartSolid(kernel, part!));
 }
 
+/** A link, end piece or door of an energy chain as its exact body, built and placed as the CAD worker does. */
+function buildEnergyChainBody(brep: Brep, shape: WorkplaneShape, cache?: Map<string, CachedEnergyChainSolid | { skip: string }>): BuildOutcome {
+  const part = cadModifierEnergyChainForShape(shape);
+  if (!cache) return buildPlacedBody(brep, part, (kernel) => energyChainPartSolid(kernel, part!));
+  const kernel = occtKernel();
+  if (!kernel || !part) return { skip: unsupportedReason() };
+  let cached = cache.get(part.key);
+  if (cached === undefined) {
+    let local: ShapeHandle | undefined;
+    try {
+      local = energyChainPartSolid(kernel, part);
+      const checkMark = kernel.checkpoint();
+      let hasOffset = false;
+      let volume = 0;
+      try {
+        hasOffset = hasStepOffsetGeometry(kernel, local);
+        // The volume only lets later steps skip a speck check: a failed reading must not drop the link (0 keeps the check).
+        try { volume = kernel.isSolid(local) ? Math.abs(kernel.getVolume(local)) : 0; } catch (error) { throwIfKernelBroken(error); volume = 0; }
+      } finally {
+        if (occtKernel() === kernel) releaseKernelSince(kernel, checkMark);
+      }
+      cached = { handle: local, hasOffset, volume };
+    } catch (error) {
+      throwIfKernelBroken(error);
+      // A body built but not cached would outlive the export on the page's kernel.
+      if (local !== undefined && occtKernel() === kernel) releaseKernelHandles(kernel, [local]);
+      cached = { skip: `exact body could not be built: ${error instanceof Error ? error.message : String(error)}` };
+    }
+    cache.set(part.key, cached);
+  }
+  if ("skip" in cached) return cached;
+  const mark = kernel.checkpoint();
+  let text: string;
+  try {
+    const placed = applyCadTransform(kernel, cached.handle, part.transform);
+    const safe = cached.hasOffset ? withoutStepOffsetGeometry(kernel, placed) : placed;
+    text = kernel.toBREP(safe);
+  } catch (error) {
+    throwIfKernelBroken(error);
+    return { skip: `exact body could not be built: ${error instanceof Error ? error.message : String(error)}` };
+  } finally {
+    if (occtKernel() === kernel) releaseKernelSince(kernel, mark);
+  }
+  try {
+    const restored = brep.fromBREP(text);
+    if (!restored.ok) return { skip: `exact body failed to load: ${String(restored.error.message ?? restored.error)}` };
+    const det = part.transform ? Math.abs(transformDeterminant3x4(part.transform)) : 1;
+    const knownNonSpeckSolid = cached.volume > 0 && Number.isFinite(det) && cached.volume * det >= STEP_BODY_MIN_VOLUME * 10;
+    return { solid: restored.value as unknown as BrepSolid, ...(knownNonSpeckSolid ? { knownNonSpeckSolid: true } : {}) };
+  } catch (error) {
+    throwIfKernelBroken(error);
+    return { skip: `exact body failed to load: ${error instanceof Error ? error.message : String(error)}` };
+  }
+}
+
 /** A screw boss, snap-fit or rib as its exact body, built and placed as the CAD worker does; a boss set as a hole is its pocket. */
 function buildEnclosureBody(brep: Brep, shape: WorkplaneShape): BuildOutcome {
   const part = cadModifierEnclosureForShape(shape);
@@ -494,11 +893,11 @@ function buildGridfinityBody(brep: Brep, shape: WorkplaneShape): BuildOutcome {
  * against each other. Each knuckle of the cone hinge's B has its recesses cut first, before the cones in them are added,
  * and each of the snap hinge's clips its opening, before the pin in it is.
  */
-function buildHingeBody(brep: Brep, shape: WorkplaneShape): BuildOutcome {
+function buildHingeBodyParts(brep: Brep, shape: WorkplaneShape, options?: { raisedBoreInset?: number }): BuildOutcome {
   const solids: BrepSolid[] = [];
   const holes: BrepSolid[] = [];
   const knuckles = new Map<number, { solids: BrepSolid[]; holes: BrepSolid[] }>();
-  for (const part of hingeWorldParts(shape)) {
+  for (const part of hingeWorldParts(shape, options)) {
     const source = stepSourceForShape(part);
     const built = source === "primitive" ? buildExactSolid(brep, part) : source === "profile" ? buildProfileBody(brep, part) : { skip: `its ${part.kind} part has no exact body` };
     if ("skip" in built) return built;
@@ -507,17 +906,25 @@ function buildHingeBody(brep: Brep, shape: WorkplaneShape): BuildOutcome {
     (part.hole ? own.holes : own.solids).push(built.solid);
   }
   for (const knuckle of knuckles.values()) {
-    const joined = brep.fuseAll(knuckle.solids as Parameters<Brep["fuseAll"]>[0]);
-    if (!joined.ok) return { skip: "a knuckle of the hinge could not be joined" };
-    const cut = brep.cutAll(joined.value as BrepSolid, knuckle.holes);
-    if (!cut.ok) return { skip: "the hinge's recesses could not be cut" };
-    solids.push(cut.value as BrepSolid);
+    const joined = fuseBodies(brep, knuckle.solids);
+    if (!joined) return { skip: "a knuckle of the hinge could not be joined" };
+    const cut = cutBodies(brep, joined, knuckle.holes);
+    if (!cut) return { skip: "the hinge's recesses could not be cut" };
+    solids.push(cut);
   }
-  const fused = brep.fuseAll(solids as Parameters<Brep["fuseAll"]>[0]);
-  if (!fused.ok) return { skip: "the hinge's parts could not be joined" };
-  if (holes.length === 0) return { solid: fused.value as BrepSolid };
-  const cut = brep.cutAll(fused.value as BrepSolid, holes);
-  return cut.ok ? { solid: cut.value as BrepSolid } : { skip: "the hinge's screw holes could not be cut" };
+  const fused = fuseBodies(brep, solids);
+  if (!fused) return { skip: "the hinge's parts could not be joined" };
+  if (holes.length === 0) return { solid: fused };
+  const cut = cutBodies(brep, fused, holes);
+  return cut ? { solid: cut } : { skip: "the hinge's screw holes could not be cut" };
+}
+
+function buildHingeBody(brep: Brep, shape: WorkplaneShape): BuildOutcome {
+  if (shape.hingeLeafStyle === "raised" && (shape.hingeAngle ?? 0) !== 0) {
+    const inset = buildHingeBodyParts(brep, shape, { raisedBoreInset: 0.05 });
+    if (!("skip" in inset) && isSound(inset.solid)) return inset;
+  }
+  return buildHingeBodyParts(brep, shape);
 }
 
 /**
@@ -526,19 +933,173 @@ function buildHingeBody(brep: Brep, shape: WorkplaneShape): BuildOutcome {
  * profile. Null when the text has no exact outline: a bevel, a rounded top edge, a taper or twist, or fonts that are not
  * loaded - where the export runs, they are (exportShapesToStepOffThread keeps a text on the page).
  */
-function buildTextBody(brep: Brep, shape: WorkplaneShape): BuildOutcome | null {
+function buildTextBody(brep: Brep, shape: WorkplaneShape, budget: ExactExportBudget): BuildOutcome | null {
   if (shape.kind !== "text") return null;
-  const glyphs = textGlyphProfiles(shape);
+  // A pocket or back text leaves the letter edge off (textFill).
+  if (textHasEdge(shape) && !shape.textFlush?.pocket && !shape.textBack) return buildEdgedTextBody(brep, shape, budget);
+  const glyphs = textGlyphProfiles(shape, { uncut: true });
   if (!glyphs?.length || glyphs.some((glyph) => !glyph.profile)) return null;
+  // The fill of back text (tagBack.ts) is the back's letters alone, from the underside up.
+  if (shape.textBackFill) {
+    const prisms = textBackPrisms(brep, shape, glyphs[0].profile!, 0, shape.height);
+    if ("skip" in prisms) return prisms;
+    const whole = prisms.solids.length > 1 ? fuseBodies(brep, prisms.solids) : prisms.solids[0];
+    return whole ? cutTagLayer(brep, shape, glyphs[0].profile!, whole, []) : { skip: "the text on the back could not be built" };
+  }
   const solids: BrepSolid[] = [];
   for (const { profile } of glyphs) {
     const built = buildPlacedBody(brep, profile, (kernel) => profileExtrusionSolid(kernel, profile!, { forStep: true }), "letter");
     if ("skip" in built) return built;
     solids.push(built.solid);
   }
-  if (solids.length === 1) return { solid: solids[0] };
-  const fused = brep.fuseAll(solids as Parameters<Brep["fuseAll"]>[0]);
-  return fused.ok ? { solid: fused.value as BrepSolid } : { skip: "the letters could not be joined" };
+  const fused = solids.length === 1 ? solids[0] : fuseBodies(brep, solids);
+  if (!fused) return { skip: "the letters could not be joined" };
+  // What a name tag layer has cut out of it, in the order the drawn mesh cuts it: the pocket for the layer above
+  // (#215), the text sunk into the back, the cable channel (Discussion #2887).
+  const host = glyphs[0].profile!;
+  const cuts: BrepSolid[] = [];
+  const above = flushPocketShape(shape);
+  if (above && shape.textFlush) {
+    const pocket = flushPocketCutters(brep, shape, above, host);
+    if ("skip" in pocket) return pocket;
+    cuts.push(...pocket.solids);
+  }
+  // A layer too thin for any depth has no text sunk into it (tagBack.ts).
+  if (shape.textBack && shape.textBack.depth > 0) {
+    const depth = shape.textBack.depth;
+    const back = textBackPrisms(brep, shape, host, -0.01, depth + 0.01);
+    if ("skip" in back) return back;
+    cuts.push(...back.solids);
+  }
+  return cutTagLayer(brep, shape, host, fused, cuts);
+}
+
+/** An edged text of more triangles than this is left out: the export would stand for too long. */
+const EDGED_TEXT_TRIANGLE_LIMIT = 150_000;
+
+/**
+ * A text with a rounded or chamfered letter edge (#225). The edge is a loft between stepped-in outlines, which the
+ * kernel cannot make as true curves on letters (its fillet fails on most of them), so this body is deliberately faceted:
+ * one solid with flat faces for each piece of the outline, a shade coarser than on screen (textEdgeExportPieces).
+ */
+function buildEdgedTextBody(brep: Brep, shape: WorkplaneShape, budget: ExactExportBudget): BuildOutcome | null {
+  // Where the body stands: the same letters without their edge. Null for a bevelled or deformed text, as without one.
+  const host = textGlyphProfiles({ ...shape, textEdge: undefined, bevel: undefined }, { uncut: true })?.find((glyph) => glyph.profile)?.profile;
+  const runtime = loadedManifoldRuntime();
+  if (!host || !runtime) return null;
+  if (performance.now() > budget.until) return { skip: "letter edge could not be built: no time left in this export" };
+  const pieces = textEdgeExportPieces(runtime, shape);
+  const failed = { skip: "the letter edge could not be built" };
+  if (!pieces) return failed;
+  const triangles = pieces.reduce((sum, piece) => sum + piece.indices.length / 3, 0);
+  if (triangles > EDGED_TEXT_TRIANGLE_LIMIT) return { skip: `the letter edge takes ${triangles} triangles, more than ${EDGED_TEXT_TRIANGLE_LIMIT}` };
+  const body = buildPlacedBody(brep, host, (kernel) => {
+    const solids = pieces.map((piece) => {
+      if (performance.now() > budget.until) throw new Error("no time left in this export");
+      return facetedSolid(kernel, piece.positions, piece.indices);
+    });
+    return solids.length === 1 ? solids[0] : kernel.makeCompound(solids);
+  }, "letter edge");
+  if ("skip" in body) return body;
+  return cutTagLayer(brep, shape, host, body.solid, []);
+}
+
+/** `body` less `cuts` and the tag's cable channel, which also runs through the fill of the back text. */
+function cutTagLayer(brep: Brep, shape: WorkplaneShape, host: CadModifierProfilePart, body: BrepSolid, cuts: BrepSolid[]): BuildOutcome {
+  const cable = shape.textCurved || shape.textVertical ? null : normalizeTagCable(shape.textCable);
+  if (cable) {
+    const channel = buildPlacedBody(brep, host, (kernel) => tagCableChannelSolid(kernel, shape, cable), "cable channel");
+    if ("skip" in channel) return channel;
+    cuts.push(channel.solid);
+  }
+  if (!cuts.length) return { solid: body };
+  const cut = cutBodies(brep, body, cuts);
+  if (!cut) return { skip: "the name tag layer could not be cut" };
+  // A pocket as wide and as deep as the layer leaves nothing of it: no empty body goes into the file.
+  return brep.getSolids(cut).length ? { solid: cut } : { skip: "nothing is left of this name tag layer" };
+}
+
+type CutterOutcome = { solids: BrepSolid[] } | { skip: string };
+
+/** The pocket of a flush layer, from the exact outlines of the layer above it, so both meet in the file. */
+function flushPocketCutters(brep: Brep, shape: WorkplaneShape, above: WorkplaneShape, host: CadModifierProfilePart): CutterOutcome {
+  const glyphs = textGlyphProfiles(above, { uncut: true });
+  if (!glyphs?.length || glyphs.some((glyph) => !glyph.profile)) return { skip: "the pocket for the layer above could not be built" };
+  const depth = shape.textFlush!.depth;
+  // Set in all the way, the pocket goes right through; else it opens in the top alone.
+  const through = depth >= shape.height - 1e-6;
+  const from = through ? -0.5 : shape.height - depth;
+  const height = shape.height + 0.5 - from;
+  const middle = textLetterOffset(shape);
+  const solids: BrepSolid[] = [];
+  for (const { profile } of glyphs) {
+    // A silhouette has no holes in it (flushPocketRegion).
+    const loops = above.textSilhouette ? profile!.loops.slice(0, 1) : profile!.loops;
+    const grow = above.textSilhouette && profile!.grow ? { ...profile!.grow, regions: profile!.grow.regions.map((region) => ({ ...region, holes: [] })) } : profile!.grow;
+    const own: CadModifierProfilePart = { ...profile!, loops, ...(grow ? { grow } : {}), height, transform: undefined };
+    const built = buildPlacedBody(brep, host, (kernel) => kernel.translate(profileExtrusionSolid(kernel, own, { forStep: true }), middle.x, from, middle.z), "pocket");
+    if ("skip" in built) return built;
+    solids.push(built.solid);
+  }
+  return { solids };
+}
+
+/**
+ * The text on a tag's back as prisms from `from`, `height` high: the outlines the drawn mesh has (tagBack.ts), which
+ * are fitted, moved or cut off there to stay inside the layer's outline.
+ */
+function textBackPrisms(brep: Brep, shape: WorkplaneShape, host: CadModifierProfilePart, from: number, height: number): CutterOutcome {
+  const runtime = loadedManifoldRuntime();
+  if (!runtime) return { skip: "the text on the back could not be built" };
+  const made: Array<{ delete(): void }> = [];
+  const keep = <T extends { delete(): void }>(item: T) => {
+    made.push(item);
+    return item;
+  };
+  try {
+    const region = textBackSection(runtime, keep, shape);
+    if (!region || region.isEmpty()) return { solids: [] };
+    const solids: BrepSolid[] = [];
+    for (const piece of region.decompose().map(keep)) {
+      // The piece's outline and its holes; points that fall together make no edge.
+      const loops = piece.simplify(1e-4).toPolygons()
+        .filter((ring) => ring.length > 2)
+        .map((ring) => {
+          const points = ring.map(([x, z]) => ({ x, z }));
+          return { ...points[0], segments: [...points.slice(1), points[0]].map((point) => ({ kind: "line" as const, x: point.x, z: point.z })) };
+        });
+      if (!loops.length) continue;
+      const profile: CadModifierProfilePart = { kind: "extrusion", loops, height };
+      const built = buildPlacedBody(brep, host, (kernel) => kernel.translate(profileExtrusionSolid(kernel, profile, { forStep: true }), 0, from, 0), "text on the back");
+      if ("skip" in built) return built;
+      solids.push(built.solid);
+    }
+    return { solids };
+  } finally {
+    new Set(made).forEach((item) => item.delete());
+  }
+}
+
+/**
+ * The cable channel as a prism in the text's own frame (underside at y = 0, along x): the circle of tagCableOutline
+ * with its two 45 degree sides to the point on top, under the letters' middle and longer than the tag.
+ */
+function tagCableChannelSolid(kernel: OcctKernel, shape: WorkplaneShape, cable: TagCable): ShapeHandle {
+  const { radius, middle } = tagCableCircle(cable);
+  const across = textLetterOffset(shape).z;
+  // Sharp corners (join "miter") reach past the box: the cutter is far longer than any of them; it cuts only air there.
+  const length = 3 * shapeWidth(shape) + 200;
+  const x = -length / 2;
+  const side = radius * Math.SQRT1_2;
+  const right = { x, y: middle + side, z: across + side };
+  const left = { x, y: middle + side, z: across - side };
+  const apex = { x, y: middle + radius * Math.SQRT2, z: across };
+  const wire = kernel.makeWire([
+    kernel.makeLineEdge(apex, right),
+    kernel.makeArcEdge(right, { x, y: middle - radius, z: across }, left),
+    kernel.makeLineEdge(left, apex),
+  ]);
+  return kernel.extrude(kernel.makeFace(wire), length, 0, 0);
 }
 
 export function skipCodeFor(shape: WorkplaneShape, reason: string): SkipCode {
@@ -558,6 +1119,14 @@ function describe(shape: WorkplaneShape, reason: string): SkippedShape {
   return { name: shape.name, kind: shape.kind, reason, code: skipCodeFor(shape, reason) };
 }
 
+/**
+ * A body whose holes the kernel could not cut: it is in the file, without them. Its own word, not "failed", which
+ * says the kernel could not build the body, as if it were missing from the file.
+ */
+export function holeCutSkipped(part: Pick<SkippedShape, "name" | "kind">): SkippedShape {
+  return { name: part.name, kind: part.kind, reason: "hole subtraction failed; exported solid without holes", code: "holeCut" };
+}
+
 export type Aabb = { min: [number, number, number]; max: [number, number, number] };
 
 // World-space AABB used to decide whether a hole actually reaches a body. A hole
@@ -571,10 +1140,12 @@ export type Aabb = { min: [number, number, number]; max: [number, number, number
 //
 // A drill point (Discussion #621) reaches past the frame by its tip: the box grows by it at the bottom (at the top
 // when the hole is mirrored upside down), and a turned one round a body with a tip at both ends, which holds it however
-// it is turned.
+// it is turned. A flare at the foot or top (shapeFlare.ts) widens it by the flare all round.
 export function worldAabb(shape: WorkplaneShape): Aabb {
-  const w = shapeWidth(shape);
-  const d = shapeDepth(shape);
+  // A flare (shapeFlare.ts) reaches out from the walls, further than its size at a sharp mitred tip.
+  const flared = flaredHalfExtents(shape);
+  const w = flared ? 2 * flared.x : shapeWidth(shape);
+  const d = flared ? 2 * flared.z : shapeDepth(shape);
   const h = shape.height;
   const tip = shapeDrillPointLength(shape);
   const cx = shape.x;
@@ -600,7 +1171,54 @@ export function aabbsOverlap(a: Aabb, b: Aabb): boolean {
   );
 }
 
-type ScopePart = { solid: BrepSolid; box: Aabb; name: string; kind: WorkplaneShape["kind"]; color: string };
+/**
+ * The box of a built body, for the same question: which holes reach it. The frame of a shape (worldAabb) is too small
+ * where the body leaves it - a box flared wider at the top, a leaning or twisted one, a hinge folded up - and such a
+ * body lost its holes without a word. The kernel's loose box (analytic extents, control hulls of free-form faces, plus
+ * the tolerance) always holds the body, in the same Y-up world it was built in, and takes well under a tenth of a
+ * millisecond; the precise one takes milliseconds on a twisted body and is no better here. The frame stays the answer
+ * where the kernel gives none.
+ */
+function builtAabb(solid: BrepSolid, shape: WorkplaneShape): Aabb {
+  return solidAabb(solid) ?? worldAabb(shape);
+}
+
+/** The kernel's loose box of a solid, or null where it gives none. */
+function solidAabb(solid: BrepSolid): Aabb | null {
+  const kernel = occtKernel();
+  const id = (solid as { wrapped?: { id?: unknown } }).wrapped?.id;
+  if (kernel && typeof id === "number") {
+    try {
+      const box = kernel.getBoundingBox(id as ShapeHandle, { precise: false });
+      const min: Aabb["min"] = [box.xmin, box.ymin, box.zmin];
+      const max: Aabb["max"] = [box.xmax, box.ymax, box.zmax];
+      // An empty shape has a box turned inside out.
+      if ([...min, ...max].every(Number.isFinite) && min.every((value, axis) => value <= max[axis])) return { min, max };
+    } catch (error) {
+      throwIfKernelBroken(error);
+    }
+  }
+  return null;
+}
+
+function isCheapRebuildablePrimitive(shape: WorkplaneShape, source: StepSource): boolean {
+  return source === "primitive" && EXACT_KINDS.has(shape.kind) && !shapeBoxFrame(shape);
+}
+
+function rebuildPrimitive(brep: Brep, shape: WorkplaneShape, fallback: BrepSolid): BrepSolid {
+  try {
+    const rebuilt = buildExactSolid(brep, shape);
+    return "skip" in rebuilt ? fallback : rebuilt.solid;
+  } catch (error) {
+    throwIfKernelBroken(error);
+    return fallback;
+  }
+}
+
+type ScopePart = { solid: BrepSolid; box: Aabb; name: string; kind: WorkplaneShape["kind"]; color: string; bundle?: number; boreOwner?: number; fromBundle?: boolean; knownNonSpeckSolid?: true; rebuildShape?: WorkplaneShape };
+/** `bundle`: the hole of a bundle, passing its own solids by (#646); `boreOwner`: a tube's bore, passing its tube by (#892); `madeFrom`: the mesh it was made exact from, as it is named when left out. */
+type ScopeHole = { box: Aabb; solid: BrepSolid; bundle?: number; boreOwner?: number; madeFrom?: SkippedShape; rebuildShape?: WorkplaneShape };
+type ScopeEntry = { shape: WorkplaneShape; bundle?: number; boreOwner?: number; fromBundle?: boolean };
 
 /**
  * A plain group, taken apart: its parts are built as the exact bodies they are, and its holes cut
@@ -613,7 +1231,421 @@ function isOpenableGroup(shape: WorkplaneShape) {
     && !shape.importedMesh?.brepStep
     && !shape.edgeTreatments?.length
     && !shapeHasShapeDeform(shape)
-    && (shape.groupOperation === undefined || shape.groupOperation === "group");
+    && (shape.groupOperation === undefined || shape.groupOperation === "group")
+    // A resized group whose opened parts are not what it is drawn as goes the usual way, as its mesh made exact
+    // (only where it carries one: without, opened is still better than left out).
+    && (groupOpensAsDrawn(shape) || !shape.importedMesh)
+    // A T-Clip seat that cuts its own hole is two bodies once opened, neither of which the export builds: the drawn
+    // group's mesh made exact keeps the cut (only where it carries one).
+    && !(shape.importedMesh && expandBundles(shape.groupedShapes!).some((child) => !child.hidden && child.kind === "skadis" && child.tubeBoreHole));
+}
+
+/**
+ * The shapes of a scope with the bundles among them taken apart, as an export from the plate takes a bundle apart
+ * (expandBundles: each part a body of its own, in its own colour or the bundle's, a bundle inside opened too). Inside a
+ * group or a group set as a hole they arrived here closed, and a bundle has no exact body: a solid one was left out of
+ * the file, one of holes cut nothing. A bundle that mixes solids and holes gets a number: its holes cut what it is
+ * grouped with, not its own solids, as the editor cuts it (#646). One set as a hole is its parts as holes, which
+ * restoreGroupedChildren makes of them. A bundle of one body (a CAD source, edge treatments, a taper or a twist) stays whole.
+ */
+function withBundlesOpened(shapes: WorkplaneShape[]): { shape: WorkplaneShape; bundle?: number; fromBundle?: boolean }[] {
+  let bundles = 0;
+  // Parts of a bundle the export already took apart (visibleExportShapes) carry the bundle they came from: they get its
+  // number here, so its holes still pass its own solids by (Antigravity round 35: a bundled peg with a wider hole round
+  // it was cut away in the STEP as in the STL).
+  const scopes = new Map<string, number>();
+  return shapes.flatMap((shape) => {
+    const scope = exportBundleScopeOf(shape);
+    if (scope !== undefined && shape.groupOperation !== "bundle") {
+      let bundle = scopes.get(scope);
+      if (bundle === undefined) {
+        bundle = bundles++;
+        scopes.set(scope, bundle);
+      }
+      return [{ shape, bundle, fromBundle: true }];
+    }
+    const opens = shape.groupOperation === "bundle"
+      && Boolean(shape.groupedShapes?.length)
+      && !shape.cadBrep
+      && !shape.importedMesh?.brepStep
+      && !shape.edgeTreatments?.length
+      && !shapeHasShapeDeform(shape);
+    if (!opens) return [{ shape }];
+    const parts = expandBundles([shape]);
+    // A tube whose bore cuts as a hole holds a hole too, as bundleParts takes it apart in the editor (#892).
+    const holds = (part: WorkplaneShape) => part.hole || splitBoreTube(part).length > 1;
+    if (shape.hole || !parts.some(holds) || !parts.some((part) => !part.hole)) return parts.map((part) => ({ shape: part, fromBundle: true }));
+    const bundle = bundles++;
+    return parts.map((part) => ({ shape: part, bundle, fromBundle: true }));
+  });
+}
+
+/**
+ * Inside a group, a tube whose bore cuts as a hole (#892) is cut as the editor cuts the group (splitBoreTube): its bore
+ * cuts the other parts. The tube itself stays the hollow body it is, so its bore is marked as its own and passes it by.
+ */
+function withGroupBoresSplit(entries: { shape: WorkplaneShape; bundle?: number; fromBundle?: boolean }[]): ScopeEntry[] {
+  let owners = 0;
+  return entries.flatMap((entry) => {
+    if (entry.shape.hole || entry.shape.tubeBoreHole !== true) return [entry];
+    const split = splitBoreTube(entry.shape);
+    if (split.length < 2) return [entry];
+    const boreOwner = ++owners;
+    // The bore of a tube that is stretched as its group is drawn is stretched with it.
+    const origin = partOrigins.get(entry.shape);
+    if (origin) splitBoreTube(origin.part).slice(1).forEach((bore, index) => split[index + 1] && partOrigins.set(split[index + 1], { ...origin, part: bore, tube: origin }));
+    return [{ ...entry, boreOwner }, ...split.slice(1).map((bore) => ({ ...entry, shape: bore, boreOwner }))];
+  });
+}
+
+/**
+ * Whether a body whose treated edges keep their size (edgeResizeMode "preserve") has been resized since: the editor
+ * then draws it 9-sliced (resizedImportedCoordinates), its edges as they were, which no transform of its stored B-Rep
+ * gives - stretched, its fillets went oval and a long box came out short.
+ */
+function resizedWithPreservedEdges(shape: WorkplaneShape) {
+  const mesh = shape.importedMesh;
+  if (!mesh || !preservesEdgeTreatmentSize(shape)) return false;
+  return Math.abs(shapeWidth(shape) - mesh.baseWidth) > 0.005
+    || Math.abs(shapeDepth(shape) - mesh.baseDepth) > 0.005
+    || Math.abs(shape.height - mesh.baseHeight) > 0.005;
+}
+
+/**
+ * A shape's exact body from its source, the same for a solid and for a hole. Null where it has none: a mesh, or a kind
+ * with no exact form.
+ */
+async function buildSourcedBody(brep: Brep, shape: WorkplaneShape, source: StepSource, budget: ExactExportBudget): Promise<BuildOutcome | null> {
+  const text = source === "unsupported" ? buildTextBody(brep, shape, budget) : null;
+  if (text) return text;
+  if (shape.kind === "hinge" && !shape.cadBrep && !shapeHasShapeDeform(shape)) return buildHingeBody(brep, shape);
+  // Resized with its edges kept, the body goes out as it is drawn: its mesh made exact. Where that fails it goes out
+  // from its stored B-Rep, stretched, as before, rather than not at all.
+  if ((source === "baked" || source === "imported") && resizedWithPreservedEdges(shape)) {
+    const drawn = buildMeshMadeExact(brep, shape, budget);
+    if (!("skip" in drawn)) return drawn;
+  }
+  switch (source) {
+    case "imported": return buildImportedBody(brep, shape, budget.importedStepCache);
+    case "primitive": return buildExactSolid(brep, shape);
+    case "baked": return buildBakedBody(brep, shape);
+    case "profile": return buildProfileBody(brep, shape);
+    case "thread": return buildThreadBody(brep, shape);
+    case "spring": return buildSpringBody(brep, shape);
+    case "helicalGear": return buildHelicalGearBody(brep, shape);
+    case "gridfinity": return buildGridfinityBody(brep, shape);
+    case "hirth": return buildHirthBody(brep, shape);
+    case "energyChain": return buildEnergyChainBody(brep, shape, budget.energyChainCache);
+    case "enclosure": return buildEnclosureBody(brep, shape);
+    default: return null;
+  }
+}
+
+/**
+ * Applies a stretched group's scale, mirror, rotation, and world placement to a solid built in the group's local frame,
+ * matching `groupedContentMesh` + `transformMesh` when `groupOpensAsDrawn(group)` is false (e.g. unevenly stretched
+ * curved text or sheared rotated parts in a solid-only group without `importedMesh`).
+ */
+function transformGroupSolid(brep: Brep, solid: BrepSolid, group: WorkplaneShape, stretch: readonly [number, number, number]): BrepSolid | null {
+  const [sx, sy, sz] = stretch;
+  let body = solid;
+  if (Math.abs(sx - sy) < 1e-6 && Math.abs(sy - sz) < 1e-6) {
+    if (Math.abs(sx - 1) > 1e-6) body = brep.scale(body, sx);
+  } else {
+    try {
+      const scaled = brep.applyMatrix(body, { linear: [sx, 0, 0, 0, sy, 0, 0, 0, sz], translation: [0, 0, 0] });
+      if (!scaled.ok) return null;
+      body = scaled.value as unknown as BrepSolid;
+    } catch (error) {
+      // The kernel throws where the stretch brings the points of a curve too close together: the caller has another way.
+      throwIfKernelBroken(error);
+      return null;
+    }
+  }
+  const h = group.height;
+  body = brep.translate(body, [0, -h / 2, 0]);
+  if (group.mirrorX) body = brep.mirror(body, { normal: [1, 0, 0] });
+  if (group.mirrorY) body = brep.mirror(body, { normal: [0, 1, 0] });
+  if (group.mirrorZ) body = brep.mirror(body, { normal: [0, 0, 1] });
+  const rotZ = group.rotationZ ?? 0;
+  const rotY = shapeYawDegrees(group);
+  const rotX = group.rotationX ?? 0;
+  if (rotZ) body = brep.rotate(body, rotZ, { axis: [0, 0, 1] });
+  if (rotY) body = brep.rotate(body, rotY, { axis: [0, 1, 0] });
+  if (rotX) body = brep.rotate(body, rotX, { axis: [1, 0, 0] });
+  return brep.translate(body, [group.x, (group.elevation ?? 0) + h / 2, group.z]);
+}
+
+/** Volume and spread along the three axes of a mesh, its points stretched by `stretch`: two bodies that agree in all of them are taken as the same. */
+function meshMeasures(mesh: MeshData, [sx, sy, sz]: readonly [number, number, number]) {
+  let volume = 0;
+  let mx = 0;
+  let my = 0;
+  let mz = 0;
+  let xx = 0;
+  let yy = 0;
+  let zz = 0;
+  const vertices = mesh.vertices;
+  const faces = mesh.faces;
+  for (let i = 0; i < faces.length; i += 1) {
+    const face = faces[i];
+    const p = vertices[face[0]];
+    const q = vertices[face[1]];
+    const r = vertices[face[2]];
+    const px = p[0] * sx;
+    const py = p[1] * sy;
+    const pz = p[2] * sz;
+    const qx = q[0] * sx;
+    const qy = q[1] * sy;
+    const qz = q[2] * sz;
+    const rx = r[0] * sx;
+    const ry = r[1] * sy;
+    const rz = r[2] * sz;
+    const v = (px * (qy * rz - qz * ry) - py * (qx * rz - qz * rx) + pz * (qx * ry - qy * rx)) / 6;
+    volume += v;
+    mx += (v * (px + qx + rx)) / 4;
+    my += (v * (py + qy + ry)) / 4;
+    mz += (v * (pz + qz + rz)) / 4;
+    xx += (v * (px * px + qx * qx + rx * rx + px * qx + qx * rx + rx * px)) / 10;
+    yy += (v * (py * py + qy * qy + ry * ry + py * qy + qy * ry + ry * py)) / 10;
+    zz += (v * (pz * pz + qz * qz + rz * rz + pz * qz + qz * rz + rz * pz)) / 10;
+  }
+  const cx = mx / volume;
+  const cy = my / volume;
+  const cz = mz / volume;
+  return {
+    volume,
+    spread: [
+      Math.sqrt(Math.max(0, xx / volume - cx * cx)),
+      Math.sqrt(Math.max(0, yy / volume - cy * cy)),
+      Math.sqrt(Math.max(0, zz / volume - cz * cz)),
+    ],
+  };
+}
+
+/**
+ * Where a part opened out of a resized group comes from: the part at its own size, its group and the group's stretch.
+ * `tube`: for the bore of a tube, the tube, which it is stretched with.
+ */
+type PartOrigin = { part: WorkplaneShape; group: WorkplaneShape; stretch: readonly [number, number, number]; tube?: PartOrigin };
+const partOrigins = new WeakMap<WorkplaneShape, PartOrigin>();
+/** Groups the editor opened when it cut the group they are in: their parts are drawn at the size opening gave them. */
+const openedByTheCut = new WeakSet<WorkplaneShape>();
+
+/**
+ * Marks the groups in a cut group that were resized before the cut and carry no mesh of their own: the editor cut with
+ * their parts opened (expandGroupsForBoolean). `parts`: the group's parts as they are built, in their order.
+ */
+function markOpenedByTheCut(group: WorkplaneShape, parts: readonly WorkplaneShape[]) {
+  if (!group.importedMesh) return;
+  group.groupedShapes?.forEach((part, index) => {
+    if (part.groupedShapes?.length && !part.importedMesh && groupIsResized(part)) openedByTheCut.add(parts[index]);
+  });
+}
+
+/** The shown parts of a group, opened; each of a resized one remembers its origin, to go into the file as the group draws it. */
+function openedGroupParts(group: WorkplaneShape): WorkplaneShape[] {
+  const opened = restoreGroupedChildren(group);
+  markOpenedByTheCut(group, opened);
+  if (groupIsResized(group) && !openedByTheCut.has(group)) {
+    const stretch = groupedContentScale(group, localGroupBounds(group.groupedShapes!));
+    group.groupedShapes!.forEach((part, index) => {
+      // A thread is drawn at the size opening gives it (groupedThreadAtStretch); a group in the group is opened in its turn.
+      if (part.kind !== "thread" && !part.groupedShapes?.length) partOrigins.set(opened[index], { part, group, stretch });
+    });
+  }
+  return opened.filter((child) => !child.hidden);
+}
+
+function stretchIsEven([sx, sy, sz]: readonly [number, number, number]) {
+  return Math.abs(sx - sy) < 1e-6 && Math.abs(sy - sz) < 1e-6;
+}
+
+/**
+ * Whether an opened part differs from what its group is drawn as. Opened, a part takes the group's size by its own
+ * measures and keeps those it has in millimetres: a tube its wall, a bore its depth, a frame its bars. The drawing
+ * stretches them along, so an evenly enlarged tube hole was 28 % too small in the file. Stretched unevenly, a small
+ * difference (a rounding that stays round) is left: only an opened part keeps its flat faces and true circles then.
+ */
+function openedPartDiffers({ part, group, stretch }: PartOrigin, cache?: WeakMap<WorkplaneShape, WeakMap<WorkplaneShape, boolean>>): boolean {
+  // A stored body is stretched with its box, unless its treated edges keep their size.
+  if ((part.importedMesh || part.cadBrep) && !preservesEdgeTreatmentSize(part)) return false;
+  let byPart = cache?.get(group);
+  const cached = byPart?.get(part);
+  if (cached !== undefined) return cached;
+  const tolerance = stretchIsEven(stretch) ? 1e-3 : 0.02;
+  let differs: boolean;
+  try {
+    // Opened without the group's own turn, so both are measured along the same axes.
+    const [upright] = restoreGroupedChildren({
+      ...group, groupedShapes: [part], rotation: 0, rotationX: 0, rotationZ: 0, mirrorX: undefined, mirrorY: undefined, mirrorZ: undefined,
+      groupedBaseWidth: shapeWidth(group) / stretch[0], groupedBaseHeight: group.height / stretch[1], groupedBaseDepth: shapeDepth(group) / stretch[2],
+    });
+    const drawn = meshMeasures(meshForShape(part), stretch);
+    const own = meshMeasures(meshForShape(upright), [1, 1, 1]);
+    differs = !(Math.abs(own.volume - drawn.volume) <= tolerance * Math.abs(drawn.volume))
+      || drawn.spread.some((spread, axis) => !(Math.abs(own.spread[axis] - spread) <= tolerance * spread));
+  } catch (error) {
+    throwIfKernelBroken(error);
+    differs = false;
+  }
+  if (cache) {
+    if (!byPart) {
+      byPart = new WeakMap();
+      cache.set(group, byPart);
+    }
+    byPart.set(part, differs);
+  }
+  return differs;
+}
+
+/**
+ * A shape's exact body from its source. A part of a resized group that opening gives another form, or a form without an
+ * exact body, is built at its own size and stretched as the group is drawn (`stretched`).
+ */
+async function buildBodyAsDrawn(brep: Brep, shape: WorkplaneShape, source: StepSource, budget: ExactExportBudget): Promise<{ sourced: BuildOutcome | null; stretched: boolean }> {
+  const origin = partOrigins.get(shape);
+  const stretchedBody = async (): Promise<BuildOutcome | null> => {
+    if (!origin) return null;
+    const own = await buildSourcedBody(brep, origin.part, stepSourceForShape(origin.part), budget);
+    const solid = own && !("skip" in own) ? transformGroupSolid(brep, own.solid, origin.group, origin.stretch) : null;
+    if (solid && budget.stretching) budget.stretching.parts += 1;
+    return solid && { solid };
+  };
+  const differs = origin !== undefined && openedPartDiffers(origin.tube ?? origin, budget.differsCache);
+  if (differs) {
+    const sourced = await stretchedBody();
+    if (sourced) return { sourced, stretched: true };
+  }
+  const sourced = await buildSourcedBody(brep, shape, source, budget);
+  if (!differs && (!sourced || "skip" in sourced)) {
+    const instead = await stretchedBody();
+    if (instead) return { sourced: instead, stretched: true };
+  }
+  return { sourced, stretched: false };
+}
+
+/** Whether a group holds a part, also in a group inside it, that opening gives another form than the group is drawn with. */
+function groupPartsDiffer(group: WorkplaneShape, cache?: WeakMap<WorkplaneShape, WeakMap<WorkplaneShape, boolean>>): boolean {
+  const parts = group.groupedShapes ?? [];
+  if (!parts.length || !groupIsResized(group)) return false;
+  const stretch = groupedContentScale(group, localGroupBounds(parts));
+  let opened: WorkplaneShape[] | null = null;
+  return parts.some((part, index) => {
+    if (part.hidden || part.kind === "thread") return false;
+    if (part.groupedShapes?.length) return groupPartsDiffer((opened ??= restoreGroupedChildren(group))[index], cache);
+    return openedPartDiffers({ part, group, stretch }, cache);
+  });
+}
+
+/**
+ * Whether a resized group is built at its own size and scaled as one: stretched evenly that keeps every plane and
+ * cylinder, and the kernel cuts what it cut before. Unevenly only where the parts stretched one by one came out wrong.
+ */
+function groupScalesWhole(group: WorkplaneShape, budget: ExactExportBudget): boolean {
+  if (openedByTheCut.has(group) || group.groupedShapes!.some((child) => !child.hidden && child.kind === "thread")) return false;
+  return (Boolean(budget.stretching?.whole) || stretchIsEven(groupedContentScale(group, localGroupBounds(group.groupedShapes!)))) && groupPartsDiffer(group, budget.differsCache);
+}
+
+/** How far the volume of these parts may be from the drawn group's before the other way is tried. */
+const STRETCHED_VOLUME_TOLERANCE = 0.005;
+
+/**
+ * The parts of a plain group as exact bodies. A cut group whose parts were stretched one by one is checked against its
+ * drawn body: now and then the kernel cuts such free-form bodies wrongly, and then the group is built at its own size
+ * and stretched as a whole. That is taken only where it mends the volume: it makes every face a free-form one.
+ */
+async function buildOpenableGroupScope(
+  brep: Brep,
+  shape: WorkplaneShape,
+  skipped: SkippedShape[],
+  budget: ExactExportBudget,
+  sharedName?: string,
+): Promise<ScopePart[]> {
+  if (budget.stretching || !shape.importedMesh) return buildGroupScopeOnce(brep, shape, skipped, budget, sharedName);
+  const build = async (whole: boolean) => {
+    const left: SkippedShape[] = [];
+    budget.stretching = { whole, parts: 0 };
+    try {
+      const parts = await buildGroupScopeOnce(brep, shape, left, budget, sharedName);
+      return { parts, left, stretched: budget.stretching.parts > 0 };
+    } finally {
+      budget.stretching = undefined;
+    }
+  };
+  const started = performance.now();
+  let best = await build(false);
+  const took = performance.now() - started;
+  // The second way takes about as long again; what else is in the design needs its time too.
+  if (best.stretched && budget.until - performance.now() > 2 * took + 2000) {
+    const drawn = Math.abs(meshMeasures(meshForShape(shape), [1, 1, 1]).volume);
+    const volumeOf = ({ parts }: { parts: ScopePart[] }) => parts.reduce((total, part) => {
+      return total + (volumeAlone(part.solid) ?? NaN);
+    }, 0);
+    const off = (volume: number) => Number.isFinite(volume) ? Math.abs(volume / drawn - 1) : Infinity;
+    const first = volumeOf(best);
+    if (drawn > 0 && off(first) > STRETCHED_VOLUME_TOLERANCE) {
+      try {
+        const whole = await build(true);
+        const second = volumeOf(whole);
+        // Bodies that overlap count twice and a part left out is missing, so neither sum may meet the drawing: what
+        // tells is which is clearly closer, or with a part left out, that they differ, as the first way is the frailer.
+        const incomplete = best.left.length > 0 && whole.left.length <= best.left.length;
+        const mended = whole.parts.length > 0 && Number.isFinite(second) && second > 0 && (incomplete
+          ? Math.abs(second - first) > STRETCHED_VOLUME_TOLERANCE / 2 * drawn
+          : off(first) - off(second) > STRETCHED_VOLUME_TOLERANCE / 2);
+        (mended ? best : whole).parts.forEach((part) => deleteSolid(part.solid));
+        if (mended) best = whole;
+      } catch (error) {
+        throwIfKernelBroken(error);
+      }
+    }
+  }
+  skipped.push(...best.left);
+  return best.parts;
+}
+
+async function buildGroupScopeOnce(
+  brep: Brep,
+  shape: WorkplaneShape,
+  skipped: SkippedShape[],
+  budget: ExactExportBudget,
+  sharedName?: string,
+): Promise<ScopePart[]> {
+  const rawChildren = shape.groupedShapes ?? [];
+  const visibleChildren = rawChildren.filter((child) => !child.hidden);
+  if (visibleChildren.length > 0 && !visibleChildren.some((child) => child.kind === "thread") && (!groupOpensAsDrawn(shape) || groupScalesWhole(shape, budget))) {
+    const stretch = groupedContentScale(shape, localGroupBounds(rawChildren));
+    const localSkipped: SkippedShape[] = [];
+    markOpenedByTheCut(shape, rawChildren);
+    const localParts = await buildScope(brep, visibleChildren, localSkipped, budget, true, sharedName);
+    const transformed: ScopePart[] = [];
+    let allOk = localParts.length > 0 || visibleChildren.every((child) => child.hole);
+    for (const part of localParts) {
+      const placed = transformGroupSolid(brep, part.solid, shape, stretch);
+      if (!placed) {
+        allOk = false;
+        break;
+      }
+      transformed.push({ ...part, solid: placed, box: builtAabb(placed, shape), knownNonSpeckSolid: undefined, rebuildShape: undefined });
+    }
+    if (allOk) {
+      skipped.push(...localSkipped);
+      return transformed;
+    }
+    if (occtKernel()) {
+      const cached = budget.importedStepCache ? new Set(budget.importedStepCache.values()) : null;
+      for (const part of transformed) if (!cached?.has(part.solid)) deleteSolid(part.solid);
+      for (const part of localParts) if (!cached?.has(part.solid)) deleteSolid(part.solid);
+    }
+  }
+  return buildScope(brep, openedGroupParts(shape), skipped, budget, true, sharedName);
+}
+
+/** A hole as the body it takes away. A group of nothing but holes is their body, also one inside it; one with solids keeps the holes that cut them. */
+function holesAsSolids(shape: WorkplaneShape): WorkplaneShape {
+  const onlyHoles = shape.groupedShapes?.every((child) => child.hidden || child.hole);
+  return { ...shape, hole: false, ...(onlyHoles ? { groupedShapes: shape.groupedShapes!.map(holesAsSolids) } : {}) };
 }
 
 /**
@@ -622,80 +1654,86 @@ function isOpenableGroup(shape: WorkplaneShape) {
  * of them first (Discussion #1748: a box with a capsule hole, set as a hole, trims a filleted capsule to the capsule's
  * outline - its box was left out and its capsule cut the body instead, leaving a thin ring).
  */
-async function collectHoles(brep: Brep, shapes: WorkplaneShape[], skipped: SkippedShape[], holes: { box: Aabb; solid: BrepSolid }[], budget: ExactExportBudget) {
-  for (const shape of shapes.filter((s) => s.hole)) {
+async function collectHoles(brep: Brep, shapes: WorkplaneShape[], skipped: SkippedShape[], holes: ScopeHole[], budget: ExactExportBudget) {
+  // A bundle of holes among the holes of a group set as a hole is its holes too.
+  for (const shape of withBundlesOpened(shapes).map((entry) => entry.shape).filter((s) => s.hole)) {
     const source = stepSourceForShape(shape);
     if (source === "unsupported" && isOpenableGroup(shape)) {
-      const children = restoreGroupedChildren(shape).filter((child) => !child.hidden);
+      const children = openedGroupParts(shape);
       if (children.some((child) => !child.hole)) {
-        const inner = await buildScope(brep, children, skipped, budget);
+        const inner = await buildOpenableGroupScope(brep, shape, skipped, budget);
+        holes.push(...inner.map((part) => ({ box: part.box, solid: part.solid })));
+      } else if (!groupOpensAsDrawn(shape)) {
+        // The editor cuts with such a group as it is drawn, its turned parts and letters stretched along: its parts are
+        // built as bodies at their own size, and what comes out is stretched (opened, the hole was up to 40 % off).
+        const inner = await buildOpenableGroupScope(brep, holesAsSolids(shape), skipped, budget);
         holes.push(...inner.map((part) => ({ box: part.box, solid: part.solid })));
       } else {
+        // Nothing is cut in here, so the holes are stretched one by one also where a group of solids is scaled whole: a
+        // drill tip, a corner relief and a tube's bore are only there as long as the part is a hole.
         await collectHoles(brep, children, skipped, holes, budget);
       }
       continue;
     }
-    const text = source === "unsupported" ? buildTextBody(brep, shape) : null;
-    if (text && "solid" in text) {
-      holes.push({ box: worldAabb(shape), solid: text.solid });
+    // A hole takes the same way to its exact body as a solid, including an imported or tool-made mesh whose faces
+    // rebuild as exact analytic surfaces (slide-lid grooves, click-bump dimples, handle notches, hinge cuts).
+    const { sourced, stretched } = await buildBodyAsDrawn(brep, shape, source, budget);
+    const built = sourced ?? (shape.importedMesh && !shape.importedMesh.brepStep ? buildMeshMadeExact(brep, shape, budget) : null);
+    if (!built || "skip" in built) {
+      skipped.push(describe(shape, `hole ${built?.skip ?? unsupportedReason()}; cut omitted`));
       continue;
     }
-    if (source === "unsupported") {
-      skipped.push(describe(shape, `hole ${text?.skip ?? unsupportedReason()}; cut omitted`));
+    if (sourced) {
+      holes.push({ box: builtAabb(built.solid, shape), solid: built.solid, ...(!stretched && isCheapRebuildablePrimitive(shape, source) ? { rebuildShape: shape } : {}) });
       continue;
     }
-    // Eine Aussparung wird hier nur aus dem gebaut, was ohne Warten geht; eine
-    // eingelesene STEP-Quelle als Bohrer ist kein Fall, der vorkommt.
-    const built = source === "primitive" ? buildExactSolid(brep, shape) : source === "profile" ? buildProfileBody(brep, shape) : source === "thread" ? buildThreadBody(brep, shape) : source === "spring" ? buildSpringBody(brep, shape) : source === "helicalGear" ? buildHelicalGearBody(brep, shape) : source === "gridfinity" ? buildGridfinityBody(brep, shape) : source === "hirth" ? buildHirthBody(brep, shape) : source === "enclosure" ? buildEnclosureBody(brep, shape) : buildBakedBody(brep, shape);
-    if ("skip" in built) {
-      skipped.push(describe(shape, `hole ${built.skip}; cut omitted`));
-      continue;
-    }
-    holes.push({ box: worldAabb(shape), solid: built.solid });
+    // The pieces of a mesh cut one by one, cloned, as they belong to the compound.
+    const madeFrom = describe(shape, `hole ${MESH_NOT_EXACT_REASON}: no sound body came out of its cut; cut omitted`);
+    const pieces = brep.getSolids(built.solid).map((solid) => brep.clone(solid));
+    const bodies = pieces.length > 1 && pieces.every((piece) => piece.ok) ? pieces.map((piece) => (piece as { value: unknown }).value as BrepSolid) : [built.solid];
+    holes.push(...bodies.map((solid) => ({ box: builtAabb(solid, shape), solid, madeFrom })));
   }
 }
 
-/** The solids of these shapes with the holes among them cut out; a group is a scope of its own. */
-async function buildScope(brep: Brep, shapes: WorkplaneShape[], skipped: SkippedShape[], budget: ExactExportBudget): Promise<ScopePart[]> {
-  const holes: { box: Aabb; solid: BrepSolid }[] = [];
-  await collectHoles(brep, shapes, skipped, holes, budget);
+/**
+ * The solids of these shapes with the holes among them cut out; a group is a scope of its own. In a group (`inGroup`)
+ * a tube's bore that cuts as a hole cuts the other parts too (#892); on the plate it does not, as in the STL. With
+ * `joinAs`, the group's name, the solids that touch are joined into one body, as the editor shows the group (#2372).
+ */
+async function buildScope(brep: Brep, shapes: WorkplaneShape[], skipped: SkippedShape[], budget: ExactExportBudget, inGroup = false, joinAs?: string): Promise<ScopePart[]> {
+  const opened = withBundlesOpened(shapes);
+  const entries: ScopeEntry[] = inGroup ? withGroupBoresSplit(opened) : opened;
+  const isBore = (entry: ScopeEntry) => entry.shape.hole === true && entry.boreOwner !== undefined;
+  const holes: ScopeHole[] = [];
+  await collectHoles(brep, entries.filter((entry) => entry.bundle === undefined && !isBore(entry)).map((entry) => entry.shape), skipped, holes, budget);
+  // The holes of a bundle that has solids too, marked as that bundle's: they pass its own solids by.
+  for (const bundle of new Set(entries.flatMap((entry) => (entry.bundle === undefined ? [] : [entry.bundle])))) {
+    const own: ScopeHole[] = [];
+    await collectHoles(brep, entries.filter((entry) => entry.bundle === bundle && !isBore(entry)).map((entry) => entry.shape), skipped, own, budget);
+    holes.push(...own.map((hole) => ({ ...hole, bundle })));
+  }
+  // A tube's bore passes its own tube by, and the tube's bundle mates as any hole of a bundle does.
+  for (const entry of entries.filter(isBore)) {
+    const own: ScopeHole[] = [];
+    await collectHoles(brep, [entry.shape], skipped, own, budget);
+    holes.push(...own.map((hole) => ({ ...hole, bundle: entry.bundle, boreOwner: entry.boreOwner })));
+  }
 
   const parts: ScopePart[] = [];
-  for (const shape of shapes.filter((s) => !s.hole)) {
+  for (const { shape, bundle, boreOwner, fromBundle } of entries.filter((entry) => !entry.shape.hole)) {
     let built: BuildOutcome;
     const source = stepSourceForShape(shape);
     if (source === "unsupported" && isOpenableGroup(shape)) {
       // Its holes were cut inside; the holes around it still reach its bodies below.
-      const inner = await buildScope(brep, restoreGroupedChildren(shape).filter((child) => !child.hidden), skipped, budget);
+      // Shown in one colour, its touching solids are one body; with Multicolor each part keeps its own (#2372).
+      const inner = await buildOpenableGroupScope(brep, shape, skipped, budget, groupShowsPartColors(shape) ? undefined : shape.name);
       // A group shown in one colour gives it to all its parts, as the editor draws it; with Multicolor they keep their own (#1305).
-      parts.push(...(groupShowsPartColors(shape) ? inner : inner.map((part) => ({ ...part, color: shape.color }))));
+      parts.push(...inner.map((part) => ({ ...part, ...(groupShowsPartColors(shape) ? {} : { color: shape.color }), bundle, fromBundle: part.fromBundle || fromBundle })));
       continue;
     }
-    const text = source === "unsupported" ? buildTextBody(brep, shape) : null;
-    if (text) {
-      built = text;
-    } else if (shape.kind === "hinge" && !shape.cadBrep && !shapeHasShapeDeform(shape)) {
-      built = buildHingeBody(brep, shape);
-    } else if (source === "imported") {
-      built = await buildImportedBody(brep, shape);
-    } else if (source === "primitive") {
-      built = buildExactSolid(brep, shape);
-    } else if (source === "baked") {
-      built = buildBakedBody(brep, shape);
-    } else if (source === "profile") {
-      built = buildProfileBody(brep, shape);
-    } else if (source === "thread") {
-      built = buildThreadBody(brep, shape);
-    } else if (source === "spring") {
-      built = buildSpringBody(brep, shape);
-    } else if (source === "helicalGear") {
-      built = buildHelicalGearBody(brep, shape);
-    } else if (source === "gridfinity") {
-      built = buildGridfinityBody(brep, shape);
-    } else if (source === "hirth") {
-      built = buildHirthBody(brep, shape);
-    } else if (source === "enclosure") {
-      built = buildEnclosureBody(brep, shape);
+    const { sourced, stretched } = await buildBodyAsDrawn(brep, shape, source, budget);
+    if (sourced) {
+      built = sourced;
     } else if (shape.importedMesh && !shape.importedMesh.brepStep) {
       built = buildMeshMadeExact(brep, shape, budget);
     } else {
@@ -707,17 +1745,593 @@ async function buildScope(brep: Brep, shapes: WorkplaneShape[], skipped: Skipped
       skipped.push(describe(shape, built.skip));
       continue;
     }
-    parts.push({ solid: built.solid, box: worldAabb(shape), name: shape.name, kind: shape.kind, color: shape.color });
+    parts.push({
+      solid: built.solid,
+      box: builtAabb(built.solid, shape),
+      name: shape.name,
+      kind: shape.kind,
+      color: shape.color,
+      bundle,
+      boreOwner,
+      fromBundle,
+      ...(built.knownNonSpeckSolid ? { knownNonSpeckSolid: true } : {}),
+      ...(!stretched && isCheapRebuildablePrimitive(shape, source) ? { rebuildShape: shape } : {}),
+    });
   }
 
-  return parts.map((part) => {
-    const overlapping = holes.filter((hole) => aabbsOverlap(part.box, hole.box));
-    if (overlapping.length === 0) return part;
-    const cut = brep.cutAll(part.solid, overlapping.map((hole) => hole.solid));
-    if (cut.ok) return { ...part, solid: cut.value };
-    skipped.push({ name: part.name, kind: part.kind, reason: "hole subtraction failed; exported solid without holes", code: "failed" });
-    return part;
+  // The number of a bundle, and of a tube's bore, counts in this scope only.
+  const partOverlaps = parts.map((part) => ({
+    part,
+    overlapping: holes.filter((hole) => (hole.bundle === undefined || hole.bundle !== part.bundle)
+      && (hole.boreOwner === undefined || hole.boreOwner !== part.boreOwner)
+      && aabbsOverlap(part.box, hole.box)),
+  }));
+  // Keep untouched spares for checkedCut retries (and later bodies sharing a hole) without cloning every overlapping
+  // hole across the whole scope up front: cheap analytic primitives rebuild on demand only if plain cutBodies fails or
+  // comes out unsound, and non-primitive holes are cloned just before their first cut and released as soon as their
+  // last overlapping body finishes.
+  const kernelBefore = occtKernel();
+  const remainingUses = new Map<ScopeHole, number>();
+  for (const { overlapping } of partOverlaps) {
+    for (const hole of overlapping) remainingUses.set(hole, (remainingUses.get(hole) ?? 0) + 1);
+  }
+  const holeSpares = new Map<ScopeHole, BrepSolid>();
+  const poisonedHoles = new Set<ScopeHole>();
+  const getHoleSpare = (hole: ScopeHole): BrepSolid => {
+    const existing = holeSpares.get(hole);
+    if (existing) return existing;
+    const spare = hole.rebuildShape ? rebuildPrimitive(brep, hole.rebuildShape, hole.solid) : cloneForCut(brep, hole.solid);
+    holeSpares.set(hole, spare);
+    return spare;
+  };
+  let cutParts: ScopePart[];
+  try {
+    cutParts = partOverlaps.flatMap(({ part, overlapping }) => {
+      if (overlapping.length === 0) return [part];
+      const tempCutters: BrepSolid[] = [];
+      let spareBody: BrepSolid | undefined;
+      let keepSpareBody = false;
+      try {
+        for (const hole of overlapping) {
+          if (!hole.rebuildShape && !holeSpares.has(hole)) holeSpares.set(hole, cloneForCut(brep, hole.solid));
+        }
+        const originals = overlapping.map((hole) => {
+          if (!poisonedHoles.has(hole)) return hole.solid;
+          const spare = getHoleSpare(hole);
+          const fresh = cloneForCut(brep, spare);
+          if (fresh !== spare) tempCutters.push(fresh);
+          return fresh;
+        });
+        if (!part.rebuildShape) spareBody = cloneForCut(brep, part.solid);
+        const getSpareBody = () => (spareBody ??= part.rebuildShape ? rebuildPrimitive(brep, part.rebuildShape, part.solid) : part.solid);
+        const getSpares = () => overlapping.map(getHoleSpare);
+        const onPlainUnsound = () => {
+          for (const hole of overlapping) poisonedHoles.add(hole);
+        };
+        const cut = overlapping.some((hole) => hole.madeFrom)
+          ? cutWithMeshHoles(brep, part.solid, overlapping, originals, getSpares, skipped, getSpareBody, onPlainUnsound)
+          : cutExactHoles(brep, part.solid, originals, getSpares, getSpareBody, onPlainUnsound);
+        if (cut) {
+          // A hole that takes the body away whole leaves nothing to write, not an empty entry (Antigravity round 37).
+          if (brep.getSolids(cut).length === 0) return [];
+          if (spareBody && cut === spareBody) keepSpareBody = true;
+          // The box of what is left, so joining asks what is really there.
+          return [{ ...part, solid: cut, box: solidAabb(cut) ?? part.box, knownNonSpeckSolid: undefined, rebuildShape: undefined }];
+        }
+        skipped.push(holeCutSkipped(part));
+        const cleanBody = getSpareBody();
+        keepSpareBody = true;
+        return [{ ...part, solid: cleanBody, knownNonSpeckSolid: undefined, rebuildShape: undefined }];
+      } finally {
+        if (kernelBefore && occtKernel() === kernelBefore) {
+          if (!keepSpareBody && spareBody && spareBody !== part.solid) deleteSolid(spareBody);
+          for (const temp of tempCutters) deleteSolid(temp);
+          for (const hole of overlapping) {
+            const left = (remainingUses.get(hole) ?? 1) - 1;
+            remainingUses.set(hole, left);
+            if (left <= 0) {
+              const spare = holeSpares.get(hole);
+              if (spare && spare !== hole.solid) deleteSolid(spare);
+              holeSpares.delete(hole);
+            }
+          }
+        }
+      }
+    });
+  } finally {
+    if (kernelBefore && occtKernel() === kernelBefore) {
+      for (const [hole, spare] of holeSpares) {
+        if (spare !== hole.solid) deleteSolid(spare);
+      }
+    }
+  }
+  const joined = joinAs === undefined ? cutParts : joinTouchingParts(brep, cutParts, joinAs);
+  // A bundle's parts keep their mark, so a group further out leaves them apart as well.
+  return joined.map(({ bundle: _bundle, boreOwner: _boreOwner, ...part }) => part);
+}
+
+/** The body less the cutters, or null where the kernel cannot: it may say so, or throw (like fuseBodies). */
+function cutBodies(brep: Brep, body: BrepSolid, cutters: BrepSolid[]): BrepSolid | null {
+  try {
+    const cut = brep.cutAll(body, cutters);
+    return cut.ok ? cut.value as BrepSolid : null;
+  } catch (error) {
+    throwIfKernelBroken(error);
+    return null;
+  }
+}
+
+/** Whether the kernel finds a body sound; a body it cannot judge counts as not. */
+function isSound(solid: BrepSolid): boolean {
+  const kernel = occtKernel();
+  const id = (solid as { wrapped?: { id?: unknown } }).wrapped?.id;
+  if (!kernel || typeof id !== "number") return false;
+  try {
+    return Boolean(kernel.isValid(id as ShapeHandle));
+  } catch (error) {
+    throwIfKernelBroken(error);
+    return false;
+  }
+}
+
+const releasedSolids = new WeakSet<object>();
+
+function deleteSolid(solid: BrepSolid) {
+  if (releasedSolids.has(solid)) return;
+  if ("delete" in solid && typeof (solid as { delete?: () => void }).delete === "function") {
+    releasedSolids.add(solid);
+    try {
+      (solid as { delete: () => void }).delete();
+    } catch (error) {
+      throwIfKernelBroken(error);
+      // Already released or kernel dropped.
+    }
+  }
+}
+
+/**
+ * Tracks every handle-backed shape returned by `brep` during one page-mode export so all of them are released in
+ * `finally` without touching OCCT shapes created concurrently across `await`s (unlike `releaseSince`).
+ */
+function trackBrepSolids(brep: Brep, owned: Set<BrepSolid>): Brep {
+  const keep = <T>(value: T): T => {
+    if (value && typeof value === "object" && "delete" in value && typeof (value as { delete?: unknown }).delete === "function") {
+      owned.add(value as unknown as BrepSolid);
+    }
+    return value;
+  };
+  const keepResult = <T extends { ok: boolean; value?: unknown }>(result: T): T => {
+    if (result.ok) keep(result.value);
+    return result;
+  };
+  const keepList = <T extends readonly unknown[]>(items: T): T => {
+    for (const item of items) keep(item);
+    return items;
+  };
+  // On an object of its own, not on the module: a bundler may freeze that, and a Proxy must then answer with the original.
+  return new Proxy({} as Brep, {
+    get(_own, prop) {
+      const value: unknown = brep[prop as keyof Brep];
+      if (typeof value !== "function") return value;
+      switch (prop) {
+        case "box":
+        case "cylinder":
+        case "cone":
+        case "sphere":
+        case "ellipsoid":
+        case "translate":
+        case "rotate":
+        case "scale":
+        case "mirror":
+        case "compound":
+          return (...args: unknown[]) => keep((value as (...a: unknown[]) => unknown).apply(brep, args));
+        case "applyMatrix":
+        case "fromBREP":
+        case "cutAll":
+        case "fuseAll":
+        case "clone":
+          return (...args: unknown[]) => keepResult((value as (...a: unknown[]) => { ok: boolean; value?: unknown }).apply(brep, args));
+        case "importSTEP":
+          return async (...args: unknown[]) => keepResult(await (value as (...a: unknown[]) => Promise<{ ok: boolean; value?: unknown }>).apply(brep, args));
+        case "getSolids":
+        case "getShells":
+        case "getFaces":
+          return (...args: unknown[]) => keepList((value as (...a: unknown[]) => readonly unknown[]).apply(brep, args));
+        default:
+          return value.bind(brep);
+      }
+    },
   });
+}
+
+/**
+ * Clones a solid as an untouched spare before a plain boolean cut so OCCT's in-place tolerance widening on the
+ * original input handles cannot corrupt a later checkedCut retry (or another body sharing the same hole).
+ */
+function cloneForCut(brep: Brep, solid: BrepSolid): BrepSolid {
+  try {
+    const copy = brep.clone(solid);
+    return copy.ok ? copy.value as BrepSolid : solid;
+  } catch (error) {
+    throwIfKernelBroken(error);
+    return solid;
+  }
+}
+
+/**
+ * The plain cut where it is sound and took what it should (cutHoldsWhatItShould), the checked one where that is the one to
+ * take, or null where the caller has to decide: no plain cut, or an unsound one. Not `measured` (cutIsMeasured), a sound
+ * plain cut stands, and no spares are built for it.
+ */
+function plainOrChecked(brep: Brep, measured: boolean, plain: BrepSolid | null, spareBody: () => BrepSolid, spares: () => readonly BrepSolid[], onPlainUnsound?: () => void): BrepSolid | null {
+  if (!plain || (brep.getSolids(plain).length > 0 && !isSound(plain))) return null;
+  if (!measured) return plain;
+  if (cutFits(spareBody(), spares(), plain) || !isSound(spareBody())) return plain;
+  onPlainUnsound?.();
+  const checked = checkedCut(brep, spareBody(), spares());
+  if (!checked) return plain;
+  // Asked for the same measure, not whether the two agree: a small hole missed in a large plate is a hair of its volume.
+  if (cutFits(spareBody(), spares(), checked, true)) {
+    deleteSolid(plain);
+    return checked;
+  }
+  deleteSolid(checked);
+  return plain;
+}
+
+/** Whether measuring a cut of these takes no longer than making it: asked before the cut, of the bodies it is given. */
+function cutIsMeasured(body: BrepSolid, cutters: readonly BrepSolid[]): boolean {
+  const kernel = occtKernel();
+  const ids = [body, ...cutters].map((solid) => kernelBodyOf(solid)?.id);
+  if (!kernel || !ids.every((id): id is ShapeHandle => id !== undefined)) return false;
+  try {
+    return quickToShare(kernel, ids) && ![body, ...cutters].some(volumeTakesLong);
+  } catch (error) {
+    throwIfKernelBroken(error);
+    return false;
+  }
+}
+
+/** Whether the cut took from the body what the cutters share with it; one that cannot be measured, or only slowly, counts as right. */
+function cutFits(body: BrepSolid, cutters: readonly BrepSolid[], cut: BrepSolid, mended = false): boolean {
+  const kernel = occtKernel();
+  const ids = [body, cut, ...cutters].map((solid) => kernelBodyOf(solid)?.id);
+  if (!kernel || !ids.every((id): id is ShapeHandle => id !== undefined) || volumeTakesLong(cut)) return true;
+  const [own, made, ...tools] = ids;
+  try {
+    return cutHoldsWhatItShould(kernel, own, tools, made, mended);
+  } catch (error) {
+    throwIfKernelBroken(error);
+    return true;
+  }
+}
+
+/**
+ * The body less pure exact cutters: runs the plain cut on the originals (keeping 0-solid, sound, or unsound-body
+ * results byte-identical to plain cutBodies) and retries on untouched spares with checkedCut when plain fails, comes
+ * out unsound or did not take what it should, keeping plain if checkedCut gives nothing better.
+ */
+function cutExactHoles(
+  brep: Brep,
+  body: BrepSolid,
+  cutters: BrepSolid[],
+  getCutterSpares: () => readonly BrepSolid[],
+  getBodySpare?: () => BrepSolid,
+  onPlainUnsound?: () => void,
+): BrepSolid | null {
+  const kernelBefore = occtKernel();
+  let ownedSpare: BrepSolid | undefined;
+  const spareBodyOf = () => (getBodySpare ? getBodySpare() : (ownedSpare ??= cloneForCut(brep, body)));
+  try {
+    if (!getBodySpare) ownedSpare = cloneForCut(brep, body);
+    const measured = cutIsMeasured(body, cutters);
+    const plain = cutBodies(brep, body, cutters);
+    const right = plainOrChecked(brep, measured, plain, spareBodyOf, getCutterSpares, onPlainUnsound);
+    if (right) return right;
+    const spareBody = spareBodyOf();
+    if (plain && !isSound(spareBody)) return plain;
+    onPlainUnsound?.();
+    const checked = checkedCut(brep, spareBody, getCutterSpares());
+    if (checked) {
+      if (plain) deleteSolid(plain);
+      return checked;
+    }
+    return plain;
+  } finally {
+    if (ownedSpare && kernelBefore && occtKernel() === kernelBefore && ownedSpare !== body) {
+      deleteSolid(ownedSpare);
+    }
+  }
+}
+
+/**
+ * The body less cutters some of which are meshes made exact. Such a cutter lies a few ten-thousandths off the faces it
+ * meets, and the plain cut then left a box with a slide lid's grooves a body the kernel itself calls broken: it is cut
+ * once more as the edge tool cuts, checked and with that much play. Where that gives no sound body either, the holes
+ * from meshes stay out and are named.
+ */
+function cutWithMeshHoles(
+  brep: Brep,
+  body: BrepSolid,
+  cutters: ScopeHole[],
+  cutterOriginals: BrepSolid[],
+  getCutterSpares: () => readonly BrepSolid[],
+  skipped: SkippedShape[],
+  getBodySpare?: () => BrepSolid,
+  onPlainUnsound?: () => void,
+): BrepSolid | null {
+  const kernelBefore = occtKernel();
+  let ownedSpare: BrepSolid | undefined;
+  let keepSpare = false;
+  const spareBodyOf = () => (getBodySpare ? getBodySpare() : (ownedSpare ??= cloneForCut(brep, body)));
+  try {
+    if (!getBodySpare) ownedSpare = cloneForCut(brep, body);
+    const measured = cutIsMeasured(body, cutterOriginals);
+    const plain = cutBodies(brep, body, cutterOriginals);
+    const right = plainOrChecked(brep, measured, plain, spareBodyOf, getCutterSpares, onPlainUnsound);
+    if (right) return right;
+    const spareBody = spareBodyOf();
+    if (plain && !isSound(spareBody)) return plain;
+    onPlainUnsound?.();
+    const cutterSpares = getCutterSpares();
+    const checked = checkedCut(brep, spareBody, cutterSpares);
+    if (checked) {
+      if (plain) deleteSolid(plain);
+      return checked;
+    }
+    if (plain) deleteSolid(plain);
+    for (const name of new Set(cutters.flatMap((hole) => (hole.madeFrom ? [hole.madeFrom] : [])))) {
+      if (!skipped.includes(name)) skipped.push(name);
+    }
+    const exactIndices = cutters.flatMap((hole, index) => (hole.madeFrom ? [] : [index]));
+    if (exactIndices.length === 0) {
+      keepSpare = true;
+      return spareBody;
+    }
+    const tempSolids: BrepSolid[] = [];
+    try {
+      const retryBody = cloneForCut(brep, spareBody);
+      if (retryBody !== spareBody) tempSolids.push(retryBody);
+      const exactSpares = exactIndices.map((index) => cutterSpares[index]);
+      const retryCutters = exactSpares.map((spare) => {
+        const fresh = cloneForCut(brep, spare);
+        if (fresh !== spare) tempSolids.push(fresh);
+        return fresh;
+      });
+      return cutExactHoles(brep, retryBody, retryCutters, () => exactSpares, () => spareBody);
+    } finally {
+      if (kernelBefore && occtKernel() === kernelBefore) {
+        for (const temp of tempSolids) deleteSolid(temp);
+      }
+    }
+  } finally {
+    if (ownedSpare && !keepSpare && kernelBefore && occtKernel() === kernelBefore && ownedSpare !== body) {
+      deleteSolid(ownedSpare);
+    }
+  }
+}
+
+/** The body less the cutters one after another, each cut checked (checkedHoleCut), or null where one does not come out sound. */
+function checkedCut(brep: Brep, body: BrepSolid, cutters: readonly BrepSolid[]): BrepSolid | null {
+  const kernel = occtKernel();
+  const ids = [body, ...cutters].map((solid) => (solid as { wrapped?: { id?: unknown } }).wrapped?.id);
+  if (!kernel || !ids.every((id) => typeof id === "number")) return null;
+  const [start, ...tools] = ids as number[];
+  // As in buildPlacedBody: out of the kernel as BREP text, so that everything made on the way can go.
+  const mark = kernel.checkpoint();
+  let text: string;
+  try {
+    const merges = {};
+    // Copy the caller's body and each tool and run fuzzy cuts on a copy so a near-flush hole that fuzzyCut misses
+    // does not widen tolerances on the body or shared holes (#2847).
+    let current = kernel.copy(start as ShapeHandle);
+    for (const tool of tools) {
+      current = checkedHoleCut(kernel, current, kernel.copy(tool as ShapeHandle), (cad, shape) => Boolean(cad.isValid(shape)), merges, true);
+    }
+    text = kernel.toBREP(current);
+  } catch (error) {
+    throwIfKernelBroken(error);
+    return null;
+  } finally {
+    if (occtKernel() === kernel) releaseKernelSince(kernel, mark);
+  }
+  const restored = brep.fromBREP(text);
+  return restored.ok ? restored.value as unknown as BrepSolid : null;
+}
+
+/** The bodies joined, or null where the kernel cannot: it may say so, or throw (issue #2792, where that lost the file). */
+function fuseBodies(brep: Brep, bodies: BrepSolid[]): BrepSolid | null {
+  try {
+    const fused = brep.fuseAll(bodies as Parameters<Brep["fuseAll"]>[0]);
+    return fused.ok ? fused.value as BrepSolid : null;
+  } catch (error) {
+    throwIfKernelBroken(error);
+    return null;
+  }
+}
+
+/**
+ * A join without the specks the kernel now and then leaves beside the body it made (0.0000 mm³ next to 502): counted as
+ * bodies of their own, they made joined parts look as if they had not met, and the parts went out one inside another.
+ */
+function withoutSpecks(brep: Brep, joined: BrepSolid): BrepSolid {
+  const solids = brep.getSolids(joined);
+  if (solids.length < 2) return joined;
+  const kept = solids.filter((solid) => {
+    if (volumeTakesLong(solid)) return true;
+    const volume = volumeAlone(solid);
+    return volume === null || volume >= STEP_BODY_MIN_VOLUME;
+  });
+  if (kept.length === 0 || kept.length === solids.length) return joined;
+  // Cloned, as the solids belong to the join and go with it: brepjs hands the same ones to whoever asks next.
+  const own = kept.length === 1 ? brep.clone(kept[0]) : null;
+  if (own && !own.ok) return joined;
+  const result = (own ? own.value : brep.compound(kept)) as BrepSolid;
+  deleteSolid(joined);
+  return result;
+}
+
+/** joinedWhole without the specks of the join. */
+function joinBodies(brep: Brep, bodies: BrepSolid[]): BrepSolid | null {
+  const joined = joinedWhole(brep, bodies);
+  return joined && withoutSpecks(brep, joined);
+}
+
+/**
+ * fuseBodies, checked (after Issue #2847): with faces a millionth of a millimetre out of flush the kernel now and then leaves
+ * a body out, or a piece of one, valid and without a word. A join that does not hold them all is made anew as the edge tool
+ * joins (checkedFuse); null where that does not either: the parts then stay bodies of their own, and nothing is lost.
+ */
+function joinedWhole(brep: Brep, bodies: BrepSolid[]): BrepSolid | null {
+  const kernel = occtKernel();
+  const ids = bodies.map((solid) => kernelBodyOf(solid)?.id);
+  if (!kernel || !ids.every((id): id is ShapeHandle => id !== undefined) || bodies.some(volumeTakesLong)) return fuseBodies(brep, bodies);
+  const spares: ShapeHandle[] = [];
+  const fits = (joined: BrepSolid, mended = false) => {
+    const made = kernelBodyOf(joined);
+    try {
+      return !made || joinHoldsAll(kernel, spares, made.id, mended);
+    } catch (error) {
+      throwIfKernelBroken(error);
+      return true;
+    }
+  };
+  try {
+    // Copied first: a join can widen the tolerances of what it is given.
+    for (const id of ids) spares.push(kernel.copy(id));
+    const plain = fuseBodies(brep, bodies);
+    if (!plain || fits(plain)) return plain;
+    const checked = checkedJoin(brep, spares);
+    if (checked && fits(checked, true)) {
+      deleteSolid(plain);
+      return checked;
+    }
+    // It may be the measuring that came out wrong: the plain one can still be right measured the other way. With more bodies
+    // than joinOneByOne takes, null would leave them all apart: there two joins that hold as much bear each other out. With
+    // fewer it joins them in pairs, as both joins can lose the same piece.
+    const [one, two] = [plain, checked].map((solid) => (solid ? volumeAlone(solid) : null));
+    if (checked) deleteSolid(checked);
+    const count = spares.reduce((sum, id) => sum + kernel.subShapeCount(id, "solid"), 0);
+    if (count > JOIN_ONE_BY_ONE_LIMIT && one !== null && two !== null && one > 0 && Math.abs(one - two) <= 1e-6 * one + 1e-3) return plain;
+    if (fits(plain, true)) return plain;
+    deleteSolid(plain);
+    return null;
+  } finally {
+    if (occtKernel() === kernel) releaseKernelHandles(kernel, spares);
+  }
+}
+
+/** The bodies joined one after another, each join checked (checkedFuse), or null where one does not come out right. */
+function checkedJoin(brep: Brep, bodies: readonly ShapeHandle[]): BrepSolid | null {
+  const kernel = occtKernel();
+  if (!kernel) return null;
+  const mark = kernel.checkpoint();
+  let text: string;
+  try {
+    const isValid = (cad: OcctKernel, shape: ShapeHandle) => Boolean(cad.isValid(shape));
+    const soFar = {};
+    let current = kernel.copy(bodies[0]);
+    for (const body of bodies.slice(1)) current = checkedFuse(kernel, current, kernel.copy(body), isValid, soFar);
+    if (!isValid(kernel, current)) return null;
+    text = kernel.toBREP(current);
+  } catch (error) {
+    throwIfKernelBroken(error);
+    return null;
+  } finally {
+    if (occtKernel() === kernel) releaseKernelSince(kernel, mark);
+  }
+  const restored = brep.fromBREP(text);
+  return restored.ok ? restored.value as unknown as BrepSolid : null;
+}
+
+/** More bodies than this are not joined one by one: each join takes as long as the whole did. */
+const JOIN_ONE_BY_ONE_LIMIT = 16;
+
+/**
+ * A cluster the kernel could not join in one go, joined body by body: one post that will not join leaves the others
+ * joined and stays a body of its own.
+ */
+function joinOneByOne(brep: Brep, cluster: ScopePart[], name: string): ScopePart[] {
+  const bodies: ScopePart[] = [];
+  for (const part of cluster) {
+    const solids = brep.getSolids(part.solid);
+    if (bodies.length + Math.max(1, solids.length) > JOIN_ONE_BY_ONE_LIMIT) return cluster;
+    if (solids.length < 2) {
+      bodies.push(part);
+      continue;
+    }
+    // Cloned, as the solids belong to the compound.
+    for (const solid of solids) {
+      const own = brep.clone(solid);
+      if (!own.ok) return cluster;
+      bodies.push({ ...part, solid: own.value as BrepSolid, box: solidAabb(own.value as BrepSolid) ?? part.box });
+    }
+  }
+  const joined: ScopePart[] = [];
+  for (const body of bodies) {
+    let current = body;
+    // A body that joins one of those before it may bridge it to another.
+    for (let index = joined.length - 1; index >= 0; index -= 1) {
+      const other = joined[index];
+      if (!aabbsOverlap(current.box, other.box)) continue;
+      const fused = joinBodies(brep, [other.solid, current.solid]);
+      if (!fused || brep.getSolids(fused).length !== 1) continue;
+      joined.splice(index, 1);
+      // The fused body is no longer the primitive `other` was built from: a lazy rebuild would bring back only that part.
+      current = { ...other, name, solid: fused, rebuildShape: undefined, box: solidAabb(fused) ?? {
+        min: [0, 1, 2].map((axis) => Math.min(other.box.min[axis], current.box.min[axis])) as Aabb["min"],
+        max: [0, 1, 2].map((axis) => Math.max(other.box.max[axis], current.box.max[axis])) as Aabb["max"],
+      } };
+    }
+    joined.push(current);
+  }
+  return joined;
+}
+
+/**
+ * The solids of a plain group joined where they meet, as the editor and the STL show the group: one body, not an
+ * assembly of overlapping parts (#2372: two overlapping boxes went to a CNC service as two bodies). Parts whose boxes
+ * meet are joined; parts apart from the rest stay bodies of their own. The parts of a bundle in the group stay apart,
+ * as a bundle keeps them. Where the kernel cannot join them all, those it can are joined (joinOneByOne). Boxes can meet where the bodies
+ * do not (two turned bars side by side, boxes touching at an edge): the kernel then hands back a compound of the
+ * bodies it could not join, which the file would carry as one assembly entry without its colour. Such a cluster goes
+ * out as its parts, or, where some of them joined, as the bodies that came out of it.
+ */
+function joinTouchingParts(brep: Brep, parts: ScopePart[], name: string): ScopePart[] {
+  const joinable = parts.filter((part) => !part.fromBundle);
+  if (joinable.length < 2) return parts;
+  // Clusters of parts whose boxes meet, directly or through others.
+  const clusters: ScopePart[][] = [];
+  for (const part of joinable) {
+    const meeting = clusters.filter((cluster) => cluster.some((other) => aabbsOverlap(part.box, other.box)));
+    const merged = [part, ...meeting.flat()];
+    for (const cluster of meeting) clusters.splice(clusters.indexOf(cluster), 1);
+    clusters.push(merged);
+  }
+  const joined = clusters.map((cluster) => {
+    if (cluster.length === 1) return cluster[0];
+    const fused = joinBodies(brep, cluster.map((part) => part.solid));
+    if (!fused) return joinOneByOne(brep, cluster, name);
+    const box: Aabb = {
+      min: [0, 1, 2].map((axis) => Math.min(...cluster.map((part) => part.box.min[axis]))) as Aabb["min"],
+      max: [0, 1, 2].map((axis) => Math.max(...cluster.map((part) => part.box.max[axis]))) as Aabb["max"],
+    };
+    const joinedPart = { box, name, kind: cluster[0].kind, color: cluster[0].color };
+    const solids = brep.getSolids(fused);
+    if (solids.length <= 1) return { ...joinedPart, solid: fused };
+    // A text of several letters or a hinge is several solids already: nothing joined unless the count went down.
+    const given = cluster.reduce((sum, part) => sum + Math.max(1, brep.getSolids(part.solid).length), 0);
+    if (solids.length >= given) return cluster;
+    // Some joined, some not: each body that came out on its own. Cloned, as the solids belong to the compound.
+    const apart: ScopePart[] = [];
+    for (const solid of solids) {
+      const own = brep.clone(solid);
+      if (!own.ok) return cluster;
+      apart.push({ ...joinedPart, solid: own.value as BrepSolid, box: solidAabb(own.value as BrepSolid) ?? box });
+    }
+    return apart;
+  }).flat();
+  return [...joined, ...parts.filter((part) => part.fromBundle)];
 }
 
 /**
@@ -726,32 +2340,150 @@ async function buildScope(brep: Brep, shapes: WorkplaneShape[], skipped: Skipped
  * #d12a2a came out as #ea7171); since 5.9 it stores the colour as given, and the linearised one came out as #a30606.
  */
 export function stepColorForKernel(color: string): [number, number, number, number] {
-  const hex = /^#?([0-9a-f]{6})$/i.exec(color)?.[1] ?? "ff0000";
+  const normalized = normalizeHexColor(color);
+  const hex = normalized ? normalized.slice(1) : "ff0000";
   const channel = (offset: number) => parseInt(hex.slice(offset, offset + 2), 16);
   return [channel(0), channel(2), channel(4), 255];
 }
 
+/** Strips C0/DEL control characters from a STEP product name before handing it to OCCT. */
+export function sanitizeStepPartName(name: string): string {
+  return name.replace(/[\r\n\t]+/g, " ").replace(/[\u0000-\u001f\u007f]/g, "").trim();
+}
+
+/**
+ * ISO 10303-21 section 7.3.3.1 restricts STEP Part 21 string literals to printable 7-bit ASCII (0x20..0x7E).
+ * OCCT writes UTF-8 bytes verbatim into single-quoted literals; encode non-ASCII runs as \X2\...\X0\ (BMP)
+ * and \X4\...\X0\ (astral) so strict CAD importers accept the file. Pure ASCII STEP files are returned untouched.
+ */
+export function encodeStepNonAsciiStrings(step: string): string {
+  if (/^[\n\r\x20-\x7e]*$/.test(step)) return step;
+  return step.replace(/\/\*[\s\S]*?\*\/|'(?:''|[^'])*'/g, (token) => {
+    if (token.startsWith("/*") || /^[\x20-\x7e]*$/.test(token)) return token;
+    const inner = token.slice(1, -1);
+    let out = "'";
+    let mode: "" | "x2" | "x4" = "";
+    for (const ch of inner) {
+      const cp = ch.codePointAt(0)!;
+      if (cp >= 0x20 && cp <= 0x7e) {
+        if (mode) {
+          out += "\\X0\\";
+          mode = "";
+        }
+        out += ch;
+      } else if (cp >= 0x80 && cp <= 0xffff) {
+        if (mode === "x4") {
+          out += "\\X0\\";
+          mode = "";
+        }
+        if (mode !== "x2") {
+          out += "\\X2\\";
+          mode = "x2";
+        }
+        out += cp.toString(16).toUpperCase().padStart(4, "0");
+      } else if (cp > 0xffff) {
+        if (mode === "x2") {
+          out += "\\X0\\";
+          mode = "";
+        }
+        if (mode !== "x4") {
+          out += "\\X4\\";
+          mode = "x4";
+        }
+        out += cp.toString(16).toUpperCase().padStart(8, "0");
+      }
+    }
+    if (mode) out += "\\X0\\";
+    return `${out}'`;
+  });
+}
+
+/**
+ * Lets go of what an export made. A kernel that breaks over it is dropped, so the next export loads a fresh one, but the
+ * file already written still goes out, and an error already on its way is not replaced.
+ */
+function tidyUp(letGo: () => void) {
+  try {
+    letGo();
+  } catch (error) {
+    // releaseKernelSince has dropped a broken one already.
+    if (!occtKernel()) return;
+    try {
+      throwIfKernelBroken(error);
+    } catch {
+      // Dropped.
+    }
+  }
+}
+
 export async function exportShapesToStep(shapes: WorkplaneShape[]): Promise<StepExportResult> {
   const brep = await loadBrepWithOcct();
-
-  const skipped: SkippedShape[] = [];
-  const parts = (await buildScope(brep, shapes, skipped, { until: performance.now() + EXACT_EXPORT_BUDGET_MS })).map((part) => ({ shape: toCadZUp(brep, part.solid), name: part.name, color: part.color }));
-
-  if (parts.length === 0) {
-    // Der Aufrufer uebersetzt diesen Fall; der Text hier ist nur fuer Protokolle.
-    throw new StepExportEmptyError();
-  }
-
-  // The kernel's own document rather than brepjs's exportAssemblySTEP, which takes colours only as whole hex steps.
-  const kernel = brep.getKernel();
-  const doc = kernel.createXCAFDocument(parts.map((part) => ({ shape: part.shape.wrapped, name: part.name, color: stepColorForKernel(part.color) })));
+  // Everything the export makes in the kernel - the bodies, the holes, the cuts and joins, the turned copies - goes
+  // when the file is written. brepjs lets its shapes go only when the page's garbage collector finds them, which the
+  // kernel's own memory does not prompt, so a few large exports in a row kept every body of each in the kernel
+  // (Antigravity). The kernel's ids only count up, so a shape brepjs lets go of later finds its slot already empty.
+  // Only in a worker, which runs one job after another: on the page, the awaits below let other work make kernel
+  // shapes in between, and those would go too.
+  const kernelAtStart = occtKernel();
+  const mark = typeof window === "undefined" ? kernelAtStart?.checkpoint() : undefined;
+  const owned = mark === undefined ? new Set<BrepSolid>() : null;
+  const activeBrep = owned ? trackBrepSolids(brep, owned) : brep;
   let step: string;
+  let exportedCount: number;
+  const skipped: SkippedShape[] = [];
+  const importedStepCache = new Map<string, BrepSolid | null>();
+  const energyChainCache = new Map<string, CachedEnergyChainSolid | { skip: string }>();
+  const differsCache = new WeakMap<WorkplaneShape, WeakMap<WorkplaneShape, boolean>>();
   try {
-    step = kernel.writeXCAFToSTEP(doc, { unit: "MM" });
+    const parts = (await buildScope(activeBrep, shapes, skipped, { until: performance.now() + EXACT_EXPORT_BUDGET_MS, importedStepCache, energyChainCache, differsCache })).map((part) => ({
+      shape: toCadZUp(activeBrep, part.solid),
+      name: sanitizeStepPartName(part.name),
+      color: part.color,
+      ...(part.knownNonSpeckSolid ? { knownNonSpeckSolid: true as const } : {}),
+    }));
+
+    // Specks of no volume stay out of the file (#2792): inside a part that holds several solids, and whole parts.
+    const specks = parts.map((part) => dropSpecksFromPart(activeBrep, part));
+    if (parts.length > 1 && specks.some(Boolean) && !specks.every(Boolean)) {
+      // Only specks go; if every body is one, all stay.
+      parts.splice(0, parts.length, ...parts.filter((_part, index) => !specks[index]));
+    }
+
+    if (parts.length === 0) {
+      // Der Aufrufer uebersetzt diesen Fall; der Text hier ist nur fuer Protokolle.
+      throw new StepExportEmptyError();
+    }
+    exportedCount = parts.length;
+
+    // The kernel's own document rather than brepjs's exportAssemblySTEP, which takes colours only as whole hex steps.
+    const kernel = activeBrep.getKernel();
+    const doc = kernel.createXCAFDocument(parts.map((part) => ({ shape: part.shape.wrapped, name: part.name, color: stepColorForKernel(part.color) })));
+    try {
+      step = kernel.writeXCAFToSTEP(doc, { unit: "MM" });
+    } finally {
+      tidyUp(() => doc.delete());
+    }
+  } catch (error) {
+    // The cuts, the joins and the writing run in brepjs, with nothing round them: a kernel whose memory broke there
+    // is dropped here, so the next export or import loads a fresh one instead of working on with the broken one.
+    throwIfKernelBroken(error);
+    throw error;
   } finally {
-    doc.delete();
+    // Not on another kernel than the export began with: the chain links' numbers would name someone else's shapes there.
+    if (kernelAtStart && occtKernel() === kernelAtStart) tidyUp(() => {
+      if (mark !== undefined) {
+        releaseKernelSince(kernelAtStart, mark);
+        return;
+      }
+      for (const cached of importedStepCache.values()) {
+        if (cached) owned?.add(cached);
+      }
+      for (const solid of owned ?? []) deleteSolid(solid);
+      releaseKernelHandles(kernelAtStart, [...energyChainCache.values()].flatMap((cached) => ("skip" in cached ? [] : [cached.handle])));
+    });
   }
   if (!step) throw new Error("STEP export failed: Failed to write STEP file");
+  step = encodeStepNonAsciiStrings(step);
 
-  return { blob: new Blob([step], { type: "application/STEP" }), exportedCount: parts.length, skipped };
+  return { blob: new Blob([step], { type: "application/STEP" }), exportedCount, skipped };
 }

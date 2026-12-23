@@ -164,6 +164,18 @@ export const GUIDE_SECTIONS = {
   patties: { chapter: "shapes", en: "patties-a-pattern-plate" },
   latch: { chapter: "threads", en: "latch" },
   sketchStart: { chapter: "sketches", en: "starting-a-sketch" },
+  braille: { chapter: "text", en: "braille" },
+  newFromSelection: { chapter: "shapes", en: "new-design-from-selection" },
+  cornerRelief: { chapter: "solids", en: "room-for-sharp-corners-in-a-box-hole" },
+  energyChain: { chapter: "threads", en: "energy-chain" },
+  pictureFrame: { chapter: "shapes", en: "a-picture-frame" },
+  vesaPlate: { chapter: "threads", en: "vesa-plate" },
+  pipeClamp: { chapter: "shapes", en: "pipe-clamp" },
+  arrow: { chapter: "shapes", en: "arrow" },
+  keyhole: { chapter: "shapes", en: "keyhole-hanger" },
+  toolInsert: { chapter: "threads", en: "tool-insert" },
+  drawingExport: { chapter: "files", en: "a-drawing-for-the-workshop" },
+  viewMode: { chapter: "start", en: "preview-and-presentation" },
   // Answers in the FAQ that a message of the program leads to (lib/noticeHelp.ts).
   faqSlowMesh: { chapter: "faq", en: "why-does-pare-3d-get-slow-with-my-stl" },
   faqHistoryShorter: { chapter: "faq", en: "why-are-steps-missing-from-my-history" },
@@ -219,6 +231,8 @@ type GuideShape = {
   sbcBoard?: unknown;
   imagePlate?: unknown;
   fan?: unknown;
+  foldingHandle?: unknown;
+  energyChain?: unknown;
 };
 
 export function guideSectionForShape(shape: GuideShape): GuideSection {
@@ -234,6 +248,9 @@ export function guideSectionForShape(shape: GuideShape): GuideSection {
   if (shape.imagePlate) return "referenceImage";
   // A fan is a group, but it comes from the shape library and is named where the library is explained.
   if (shape.fan) return "addShape";
+  // A folding handle (Discussion #1897) too.
+  if (shape.foldingHandle) return "addShape";
+  if (shape.energyChain) return "energyChain";
   if (shape.groupedShapes?.length) {
     if (shape.groupOperation === "bundle") return "bundling";
     // A loft between two sketches is explained next to the hull and the cookie cutter.
@@ -255,6 +272,7 @@ export function guideSectionForShape(shape: GuideShape): GuideSection {
     case "gear":
     case "hirth":
     case "pulley":
+    case "bearing":
       return "gears";
     case "spring":
       return "springs";
@@ -266,6 +284,14 @@ export function guideSectionForShape(shape: GuideShape): GuideSection {
       return "vase";
     case "patties":
       return "patties";
+    case "pictureFrame":
+      return "pictureFrame";
+    case "vesaPlate":
+      return "vesaPlate";
+    case "pipeClamp":
+      return "pipeClamp";
+    case "braille":
+      return "braille";
     case "honeycomb":
       // No longer a shape of its own: the hole pattern tool took its place (#223).
       return "holePattern";
@@ -287,6 +313,10 @@ export function guideSectionForShape(shape: GuideShape): GuideSection {
       return "ribs";
     case "teardrop":
       return "teardrop";
+    case "arrow":
+      return "arrow";
+    case "keyhole":
+      return "keyhole";
     case "port":
       return "ports";
     case "counterbore":

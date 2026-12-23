@@ -41,9 +41,13 @@ export function waitForInputPause(quietMs = INPUT_PAUSE_MS, maxMs = INPUT_PAUSE_
     const finish = () => {
       if (timer !== undefined) clearTimeout(timer);
       if (typeof document !== "undefined") document.removeEventListener("visibilitychange", check);
+      if (typeof window !== "undefined") window.removeEventListener("pagehide", finish);
       resolve();
     };
     function check() {
+      // Called by the timer and by visibilitychange: one timer at a time, so none runs on after the end.
+      if (timer !== undefined) clearTimeout(timer);
+      timer = undefined;
       const current = now();
       const quietFor = current - lastInputAt;
       const waited = current - startedAt;
@@ -54,6 +58,7 @@ export function waitForInputPause(quietMs = INPUT_PAUSE_MS, maxMs = INPUT_PAUSE_
       timer = setTimeout(check, Math.max(16, Math.min(quietMs - quietFor, maxMs - waited)));
     }
     if (typeof document !== "undefined") document.addEventListener("visibilitychange", check);
+    if (typeof window !== "undefined") window.addEventListener("pagehide", finish);
     check();
   });
 }

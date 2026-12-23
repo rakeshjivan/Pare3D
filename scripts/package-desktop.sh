@@ -16,11 +16,13 @@ trap 'rm -rf "$WORK"' EXIT
 [ -f "$EXPORT/index.html" ] || { echo "No static export in $EXPORT"; exit 1; }
 BUILD="${PARE_BUILD:-$(tr -dc '0-9' < "$ROOT/PARE_BUILD" 2>/dev/null || true)}"
 BUILD="${BUILD:-0}"
-# The AI design files (build 126) sit next to serve.mjs, in ai/.
+# Connect Claude (build 141) sits next to serve.mjs, in ai/: the editor bridge, the tools' server and the Claude app's extension.
 copy_ai() { # destination folder
-  mkdir -p "$1"
-  cp "$ROOT/mac/ai/ai.mjs" "$ROOT/mac/ai/bridge.mjs" "$ROOT/mac/ai/watertight.py" "$ROOT/mac/ai/hunyuan.py" "$ROOT/scripts/layerling-mcp-server.mjs" "$ROOT/scripts/layerling-mcp-tools.mjs" "$ROOT/scripts/layerling-mcp-shape-settings.mjs" \
-    "$ROOT/scripts/layerling-mcp-open.mjs" "$ROOT/scripts/layerling-mcp-notes-wait.mjs" "$1/"
+  mkdir -p "$1/claude"
+  cp "$ROOT/mac/ai/ai.mjs" "$ROOT/mac/ai/bridge.mjs" "$ROOT/scripts/layerling-mcp-server.mjs" "$ROOT/scripts/layerling-mcp-tools.mjs" "$ROOT/scripts/layerling-mcp-shape-settings.mjs" \
+    "$ROOT/scripts/layerling-mcp-open.mjs" "$ROOT/scripts/layerling-mcp-notes-wait.mjs" "$ROOT/scripts/layerling-mcp-files.mjs" "$ROOT/scripts/pare-mcp-tools.mjs" "$1/"
+  cp "$ROOT/mac/ai/claude/index.mjs" "$1/claude/"
+  node "$ROOT/scripts/build-claude-extension.mjs" "$1/claude/pare-3d.mcpb" "$BUILD"
 }
 # Raise together with RUNTIME_VERSION in mac/serve.mjs when app files need a newer launcher.
 MIN_RUNTIME="${MIN_RUNTIME:-1}"

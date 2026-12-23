@@ -26,11 +26,14 @@ import { HtmlSettingsRestore } from "@/components/HtmlSettingsRestore";
 import { PointerKind } from "@/components/PointerKind";
 import { NewVersionNotice } from "@/components/NewVersionNotice";
 import { ServiceWorkerRegistration } from "@/components/ServiceWorkerRegistration";
+import { BRAND_LOGO_FAVICON_BOOT_SCRIPT } from "@/lib/brandLogo";
 import { DOM_MUTATION_GUARD_SCRIPT } from "@/lib/domMutationGuard";
 import { EDITOR_PROFILE_ELEMENT_ID, parseEditorProfile } from "@/lib/editorProfile";
 import { LANGUAGE_BOOT_SCRIPT } from "@/lib/i18n";
 import { LANGUAGES } from "@/lib/languages";
 import { SHAPE_COLORS_BOOT_SCRIPT } from "@/lib/shapeColors";
+import "./drawingDimensions.css";
+import { STORAGE_STAND_IN_SCRIPT } from "@/lib/storageStandIn";
 import { TOOLBAR_SIZE_BOOT_SCRIPT } from "@/lib/toolbarSize";
 import { VIEW_CUBE_POSITION_BOOT_SCRIPT } from "@/lib/viewCubePosition";
 
@@ -119,6 +122,8 @@ export default function RootLayout({
     // thing, so it does not translate a language into itself, and names people gave stay out of it (translate="no").
     <html lang="en" style={{ colorScheme: "light" }} suppressHydrationWarning>
       <head>
+        {/* First of all: a browser that refuses its storage throws wherever a setting is read. */}
+        <script dangerouslySetInnerHTML={{ __html: STORAGE_STAND_IN_SCRIPT }} />
         <script dangerouslySetInnerHTML={{ __html: LANGUAGE_BOOT_SCRIPT }} />
         {/* Before any of React's scripts: a page rearranged by Translate must not crash it (#186). */}
         <script dangerouslySetInnerHTML={{ __html: DOM_MUTATION_GUARD_SCRIPT }} />
@@ -135,6 +140,7 @@ export default function RootLayout({
         <script dangerouslySetInnerHTML={{ __html: VIEW_CUBE_POSITION_BOOT_SCRIPT }} />
       </head>
       <body suppressHydrationWarning>
+        <script dangerouslySetInnerHTML={{ __html: BRAND_LOGO_FAVICON_BOOT_SCRIPT }} />
         <script dangerouslySetInnerHTML={{ __html: INSTALL_PROMPT_SCRIPT }} />
         <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: JSON.stringify(STRUCTURED_DATA) }} />
         <HtmlSettingsRestore />

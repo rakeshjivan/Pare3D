@@ -19,11 +19,24 @@ The app runs at `http://127.0.0.1:3000/` by default.
 - Avoid unrelated refactors.
 - Run `npm run typecheck` and `npm test` (the unit tests). The CI runs both, then `npm run test:e2e`, the production
   build and the static export, and fails when a build step changed a file that is committed.
-- Changed a text of the interface or the guide: run `npm run guide` and `npm run i18n:status`. Changed a colour in
-  `globals.css`: run `npm run theme:graphite` (a test fails while the Graphite theme is out of date).
+- Changed a text of the interface or the guide: run `npm run guide` and `npm run i18n:status`. The Graphite theme is
+  generated from `globals.css` on every dev start and build; while the dev server runs, `npm run theme:graphite` shows a
+  colour change in Graphite.
 - Manually test the editor workflow you changed.
 - Include screenshots or short recordings for UI changes when possible.
 - Call out changes to storage, import, export, grouping, or undo/redo behavior.
+
+## New Features
+
+- **Exact CAD bodies.** A new shape, or a tool that makes bodies, builds an exact B-rep body wherever that is possible,
+  not only a display mesh.
+- **STEP export works.** The new shape or result is in the exported STEP file, with real faces, and a test shows it. A
+  mesh is only the fallback where the CAD kernel cannot do it; say so in the pull request.
+- **Available over MCP.** Every new function can also be used through the MCP server
+  (`scripts/layerling-mcp-tools.mjs`), with its settings described there.
+- **Languages.** English texts are enough. Translations and the guide in other languages are welcome, but not required;
+  otherwise the maintainer adds them. The type check and the unit tests report a text that is missing in another
+  language. For new texts that is expected and does not hold up your pull request.
 
 ## Editor Profiles for Tools
 

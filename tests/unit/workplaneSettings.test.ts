@@ -85,6 +85,11 @@ describe("workplane settings helpers", () => {
     expect(normalizeWorkspaceSettings({}).showSlideArrows).toBe(true);
     expect(normalizeWorkspaceSettings({ showSlideArrows: false }).showSlideArrows).toBe(false);
     expect(normalizeWorkspaceSettings({ showSlideArrows: "no" }).showSlideArrows).toBe(true);
+    // The browser's hover hints can be switched off (Discussion #2400); older settings keep them.
+    expect(DEFAULT_WORKPLANE_WORKSPACE.showHoverHints).toBe(true);
+    expect(normalizeWorkspaceSettings({}).showHoverHints).toBe(true);
+    expect(normalizeWorkspaceSettings({ showHoverHints: false }).showHoverHints).toBe(false);
+    expect(normalizeWorkspaceSettings({ showHoverHints: "no" }).showHoverHints).toBe(true);
     // The message after each step can be switched off (Discussion #1708); older settings keep it.
     expect(DEFAULT_WORKPLANE_WORKSPACE.showStepNotices).toBe(true);
     expect(normalizeWorkspaceSettings({}).showStepNotices).toBe(true);
@@ -244,7 +249,8 @@ describe("workplane settings helpers", () => {
   it("keeps the settings of every shape in the palette", () => {
     const dropped = toolbarShapeAssets
       .map((asset) => asset.kind)
-      .filter((kind) => normalizeShapeCustomizations({ [kind]: { width: 42 } })[kind] === undefined);
+      // A VESA plate keeps no saved size on purpose: it follows its card's pattern (95 or 120 mm), see vesaPlate.test.ts. It keeps its other settings.
+      .filter((kind) => normalizeShapeCustomizations({ [kind]: kind === "vesaPlate" ? { height: 7 } : { width: 42 } })[kind] === undefined);
 
     expect(dropped).toEqual([]);
   });
@@ -470,5 +476,11 @@ describe("snap grid shortcuts (#748)", () => {
     expect(snapGridForShortcut(press(".", "Period"), metric, "Off")).toBe("0.1 mm");
     expect(snapGridForShortcut(press(",", "NumpadDecimal"), metric, "1.0 mm")).toBeNull();
     expect(snapGridForShortcut(press(";", "Comma", { shiftKey: true }), metric, "1.0 mm")).toBeNull();
+  });
+
+  it("warns about bodies beyond the build volume unless switched off, and keeps the choice (Discussion #2649)", () => {
+    expect(DEFAULT_WORKPLANE_WORKSPACE.warnBedOverhang).toBe(true);
+    expect(normalizeWorkspaceSettings({}, DEFAULT_WORKPLANE_WORKSPACE).warnBedOverhang).toBe(true);
+    expect(normalizeWorkspaceSettings({ warnBedOverhang: false }, DEFAULT_WORKPLANE_WORKSPACE).warnBedOverhang).toBe(false);
   });
 });

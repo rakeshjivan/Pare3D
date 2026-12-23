@@ -102,9 +102,23 @@ describe("a flat face meshed outside its outline (#740)", () => {
   it("says so for every size where the mesh has triangles outside the disc, and only then", () => {
     const solid = discSolid();
     const edges = topEdges(solid);
+    let clean = 0;
+    let strayed = 0;
     for (const size of [0.3, 0.7, 0.79, 0.8, 0.85, 0.9]) {
-      const filleted = cad.fillet(solid, edges, size);
-      expect(cadFlatFaceMeshStraysFromOutline(cad, filleted), `${size} mm`).toBe(trianglesOutsideDisc(filleted) > 0);
+      let filleted: ShapeHandle;
+      try {
+        filleted = cad.fillet(solid, edges, size);
+      } catch (error) {
+        // From occt-wasm 5.22.2 on the kernel refuses some of these broken bodies itself.
+        expect((error as Error).message, `${size} mm`).toMatch(/produced an invalid solid/);
+        continue;
+      }
+      const outside = trianglesOutsideDisc(filleted) > 0;
+      if (outside) strayed += 1;
+      else clean += 1;
+      expect(cadFlatFaceMeshStraysFromOutline(cad, filleted), `${size} mm`).toBe(outside);
     }
+    expect(clean).toBeGreaterThanOrEqual(2);
+    expect(strayed).toBeGreaterThanOrEqual(1);
   });
 });

@@ -1,10 +1,5 @@
-import { formatClearanceLength } from "@/components/workplane/ClearancePanel";
-
-/** An area as the panel writes it: mm² up to 100, cm² above. */
-export function formatPrintCheckArea(mm2: number) {
-  if (mm2 < 100) return `${formatEstimateNumber(mm2, mm2 < 10 ? 2 : 1)} mm²`;
-  return `${formatEstimateNumber(mm2 / 100, mm2 < 1000 ? 2 : 1)} cm²`;
-}
+import { formatClearanceLength } from "@/components/workplane/checkResultPlaces";
+import { formatPrintCheckArea } from "@/components/workplane/checkResultPlaces";
 import { formatEstimateNumber } from "@/lib/editorBooleans";
 import type { Finding } from "@/lib/findings";
 import { t } from "@/lib/i18n";
@@ -20,6 +15,9 @@ export function findingKindName(finding: Pick<Finding, "kind">) {
 
 /** The measured figure in words, as fits the kind: "62°", "span 30 mm", "0.4 mm thick". Empty when there is none. */
 export function findingValueText(finding: Finding, workspace: Units, extra: { wall?: number } = {}) {
+  if (finding.kind === "adhesion") {
+    return Number.isFinite(finding.areaMm2) ? t("finding.value.firstLayer", { area: formatPrintCheckArea(finding.areaMm2) }) : "";
+  }
   const value = finding.value;
   if (value === undefined || !Number.isFinite(value)) return "";
   const length = (mm: number) => formatClearanceLength(mm, workspace);
@@ -37,8 +35,6 @@ export function findingValueText(finding: Finding, workspace: Units, extra: { wa
       return t("finding.value.above", { length: length(value) });
     case "tooLarge":
       return t("finding.value.ofVolume", { percent: Math.round(value) });
-    case "adhesion":
-      return t("finding.value.firstLayer", { area: formatPrintCheckArea(finding.areaMm2) });
     case "openMesh":
       return t("finding.value.openEdges", { count: Math.round(value) });
     case "undercut":

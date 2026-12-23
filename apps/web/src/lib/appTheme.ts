@@ -159,7 +159,11 @@ export function getAppThemePreference(): AppThemePreference {
 export function setAppTheme(preference: AppThemePreference, persist = true) {
   currentThemePreference = preference;
   if (persist && typeof window !== "undefined") {
-    storeAppTheme(window.localStorage, preference);
+    try {
+      storeAppTheme(window.localStorage, preference);
+    } catch {
+      // Storage is switched off: the theme holds for this visit.
+    }
   }
   applyAppTheme(preference);
   themeListeners.forEach((listener) => listener());

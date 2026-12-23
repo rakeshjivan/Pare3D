@@ -3,7 +3,8 @@ import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
 import { ShapeInspector } from "@/components/workplane/ShapeInspector";
-import { normalizeSurfaceTexture, SURFACE_TEXTURE_PATTERNS, type SurfaceTextureFace, type SurfaceTextureSettings } from "@/lib/surfaceTexture";
+import { normalizeSurfaceTexture, SURFACE_TEXTURE_PATTERN_GROUPS, type SurfaceTextureFace, type SurfaceTextureSettings } from "@/lib/surfaceTexture";
+import { forgetSurfaceTexture } from "@/lib/surfaceTextureMemory";
 import { surfaceTexturedShape, surfaceTextureInput, surfaceTextureResultShape, textureSurfacePositions } from "@/lib/surfaceTextureShape";
 import { DEFAULT_SNAP_GRID, DEFAULT_WORKPLANE_WORKSPACE } from "@/lib/workplaneSettings";
 import { canonicalizeShape } from "@/lib/workplaneShapes";
@@ -30,6 +31,8 @@ afterEach(() => {
   container?.remove();
   container = null;
   root = null;
+  // Each test starts as a freshly opened editor: the card shows the defaults, not the texture an earlier test made.
+  forgetSurfaceTexture();
 });
 
 const cylinder = canonicalizeShape({
@@ -124,9 +127,10 @@ describe("the surface texture card in a shape's settings", () => {
     act(() => patternField(panel).click());
     const tiles = patternTiles(panel);
     expect(tiles.map((tile) => tile.textContent)).toEqual([
-      "Grooves", "Knurling", "Honeycomb", "Bumps", "Cells", "Hammered", "Topographic", "Bricks", "Siding", "Half-timbering", "Stone wall", "Squares", "Triangles", "Knitting", "Rope", "Basket weave", "Bark", "Wood grain", "Carbon (twill)", "Grain", "Image", "Cracks (kintsugi)", "Text (stuck on)",
+      "Grooves", "Knurling", "Bumps", "Honeycomb", "Squares", "Triangles", "Cells", "Topographic", "Knitting", "Rope", "Basket weave", "Carbon (twill)", "Bark", "Wood grain", "Grain", "Hammered", "Wrinkle paint", "Cracks (kintsugi)", "Bricks", "Stone wall", "Siding", "Half-timbering", "Roof", "Image", "Text (stuck on)",
     ]);
-    expect(tiles.map((tile) => tile.querySelector("img")?.getAttribute("src"))).toEqual(SURFACE_TEXTURE_PATTERNS.map((pattern) => `assets/editor/surface-patterns/${pattern}.png`));
+    expect(tiles.map((tile) => tile.querySelector("img")?.getAttribute("src"))).toEqual(SURFACE_TEXTURE_PATTERN_GROUPS.flatMap((group) => group.patterns.map((pattern) => `assets/editor/surface-patterns/${pattern}.png`)));
+    expect([...panel.querySelectorAll(".pattern-picker-group-title")].map((title) => title.textContent)).toEqual(["Grip", "Geometric", "Fabric and rope", "Nature and materials", "Buildings", "Your own"]);
     expect(tiles.filter((tile) => tile.getAttribute("aria-selected") === "true").map((tile) => tile.textContent)).toEqual(["Knurling"]);
   });
 
@@ -158,8 +162,40 @@ describe("the surface texture card in a shape's settings", () => {
     expect(selectWith(panel, "dome")?.value).toBe("dome");
     choosePattern(panel, "Image");
     const images = selectWith(panel, "topography")!;
-    expect(images.options).toHaveLength(12);
+    expect(images.options).toHaveLength(16);
+    // The round ones too (Discussion #2309), by their names.
+    const named = Object.fromEntries([...images.options].map((option) => [option.value, option.textContent]));
+    expect(named).toMatchObject({ spiral: "Spiral", dartboard: "Dartboard", circles: "Circles", treeRings: "Tree rings" });
     expect(button(panel, "Load your own image…")).toBeDefined();
+  });
+
+  it("offers to lay a pattern evenly, for the patterns without a direction: no axis and no rows then, and Apply hands it on", async () => {
+    const { panel, calls } = mount(cylinder);
+    // Knurling runs round the axis: it cannot be laid evenly.
+    expect(selectWith(panel, "allRound")).toBeDefined();
+    expect(selectWith(panel, "even")).toBeUndefined();
+    choosePattern(panel, "Bumps");
+    const projection = selectWith(panel, "even")!;
+    expect([...projection.options].map((option) => option.textContent)).toEqual(["Automatic", "Around an axis", "All round", "Flat, along the axis", "Evenly spread"]);
+    // Round an axis the bumps lie in rows, round the axis chosen.
+    expect(selectWith(panel, "staggered")).toBeDefined();
+    expect(selectWith(panel, "x")).toBeDefined();
+    choose(projection, "even");
+    expect(selectWith(panel, "even")!.value).toBe("even");
+    expect(card(panel).textContent).toContain("as large at the top as round the middle");
+    expect(selectWith(panel, "staggered")).toBeUndefined();
+    expect(selectWith(panel, "x")).toBeUndefined();
+    await act(async () => button(panel, "Apply texture")!.click());
+    expect(calls.applied[0]).toMatchObject({ pattern: "bumps", projection: "even" });
+    // The other four take it too; a pattern with a direction gives the choice back.
+    for (const name of ["Honeycomb", "Cells", "Hammered", "Topographic"]) {
+      choosePattern(panel, name);
+      expect(selectWith(panel, "even")!.value, name).toBe("even");
+    }
+    choosePattern(panel, "Grooves");
+    expect(selectWith(panel, "even")).toBeUndefined();
+    expect(selectWith(panel, "allRound")!.value).toBe("auto");
+    expect(selectWith(panel, "x")).toBeDefined();
   });
 
   it("presses an image on once where it is put, as a text: width, place and turn, and the projection gone, faces to pick still there", async () => {
@@ -229,6 +265,37 @@ describe("the surface texture card in a shape's settings", () => {
     expect(rangeNamed(panel, "Spacing")?.value).toBe("3.00");
   });
 
+  it("covers a roof: its covering, a course's height, a piece's width and the joint (Discussion #2333)", async () => {
+    const { panel, calls } = mount(cylinder);
+    choosePattern(panel, "Roof");
+    const covering = selectWith(panel, "beaver")!;
+    expect(covering.value).toBe("shingles");
+    expect([...covering.options].map((option) => option.textContent)).toEqual(["Shingles", "Wooden shakes", "Slate", "Pantiles", "Beaver tails", "Metal (standing seam)"]);
+    // The spacing is a course's height; the pieces stand out, a gentle roof gets them and a flat top stays smooth.
+    expect(rangeNamed(panel, "Course height")?.value).toBe("2.50");
+    expect(rangeNamed(panel, "Spacing")).toBeUndefined();
+    expect(rangeNamed(panel, "Depth")?.value).toBe("0.50");
+    expect(rangeNamed(panel, "Piece width (0: automatic)")?.value).toBe("0.00");
+    expect(rangeNamed(panel, "Joint width")?.value).toBe("0.30");
+    expect(card(panel).textContent).toContain("laid in courses from the lowest edge (the eave) up the slope of every face");
+    // Shingles have no seed; shakes do, pantiles have no joint.
+    expect(rangeNamed(panel, "Arrangement")).toBeUndefined();
+    choose(covering, "shakes");
+    expect(rangeNamed(panel, "Arrangement")).toBeDefined();
+    choose(covering, "tiles");
+    expect(rangeNamed(panel, "Joint width")).toBeUndefined();
+    choose(covering, "slate");
+    type(rangeNamed(panel, "Piece width (0: automatic)")!, "3");
+    type(rangeNamed(panel, "Joint width")!, "0.5");
+    act(() => button(panel, "More")!.click());
+    expect(rangeNamed(panel, "Groove width (%)")).toBeUndefined();
+    expect(selectWith(panel, "pointed")).toBeUndefined();
+    await act(async () => button(panel, "Apply texture")!.click());
+    expect(calls.applied[0]).toMatchObject({ pattern: "roof", roofType: "slate", roofWidth: 3, roofGap: 0.5, spacing: 2.5, depth: 0.5, direction: "outward", keepEdges: false, topFree: 10 });
+    choosePattern(panel, "Knurling");
+    expect(rangeNamed(panel, "Spacing")?.value).toBe("3.00");
+  });
+
   it("lays half-timbering: its bracing, a storey's height, the beams' width and height, rails and how strong the grain is", async () => {
     const { panel, calls } = mount(cylinder);
     choosePattern(panel, "Half-timbering");
@@ -278,6 +345,25 @@ describe("the surface texture card in a shape's settings", () => {
     expect(selectWith(panel, "round")?.value).toBe("round");
     await act(async () => button(panel, "Apply texture")!.click());
     expect(calls.applied[0]).toMatchObject({ pattern: "hammered", spacing: 5, depth: 0.5, width: 0.6, profile: "round", direction: "inward", seed: 7 });
+  });
+
+  it("lays wrinkle paint: raised soft ridges from the start, in space without a projection, their width and arrangement, and hands them to the editor (#2535)", async () => {
+    const { panel, calls } = mount(cylinder);
+    choosePattern(panel, "Wrinkle paint");
+    expect(patternField(panel).querySelector("img")?.getAttribute("src")).toBe("assets/editor/surface-patterns/wrinkle.png");
+    expect(rangeNamed(panel, "Wrinkle size")?.value).toBe("3.00");
+    expect(rangeNamed(panel, "Depth")?.value).toBe("0.40");
+    expect(rangeNamed(panel, "Arrangement")?.value).toBe("1");
+    expect(card(panel).textContent).toContain("Fine, winding ridges as wrinkle paint leaves them");
+    // It lies in space as grain does: no projection to choose, a word on why instead.
+    expect(selectWith(panel, "cylinder")).toBeFalsy();
+    expect(card(panel).textContent).toContain("Wrinkle paint lies in space like grain");
+    type(rangeNamed(panel, "Arrangement")!, "5");
+    act(() => button(panel, "More")!.click());
+    expect(rangeNamed(panel, "Ridge width (%)")?.value).toBe("40");
+    expect(selectWith(panel, "round")?.value).toBe("round");
+    await act(async () => button(panel, "Apply texture")!.click());
+    expect(calls.applied[0]).toMatchObject({ pattern: "wrinkle", spacing: 3, depth: 0.4, width: 0.4, profile: "round", direction: "outward", seed: 5 });
   });
 
   it("lays a map's contour lines or terraces: raised from the start, the kind with its depth, the arrangement, and hands them to the editor (#1892)", async () => {
@@ -331,12 +417,24 @@ describe("the surface texture card in a shape's settings", () => {
     expect(card(panel).textContent).toContain("pointed makes pyramids");
     choosePattern(panel, "Triangles");
     expect(rangeNamed(panel, "Triangle size")?.value).toBe("6.00");
+    // The checkerboard is the squares' alone (Discussion #2801).
+    expect(rangeNamed(panel, "Checkerboard (%)")).toBeUndefined();
     await act(async () => button(panel, "Apply texture")!.click());
     expect(calls.applied[0]).toMatchObject({ pattern: "triangles", spacing: 6, tileGap: 2, tileFromBottom: true, profile: "flat", direction: "outward" });
     // Leaving them gives knurling its own spacing and direction back.
     choosePattern(panel, "Knurling");
     expect(rangeNamed(panel, "Spacing")?.value).toBe("3.00");
     expect(selectWith(panel, "outward")?.value).toBe("inward");
+  });
+
+  it("makes a checkerboard of the squares, every other one lower, and hands the share to the editor (Discussion #2801)", async () => {
+    const { panel, calls } = mount(cylinder);
+    choosePattern(panel, "Squares");
+    expect(rangeNamed(panel, "Checkerboard (%)")?.value).toBe("0");
+    expect(card(panel).textContent).toContain("Every other square, as on a chessboard");
+    type(rangeNamed(panel, "Checkerboard (%)")!, "100");
+    await act(async () => button(panel, "Apply texture")!.click());
+    expect(calls.applied[0]).toMatchObject({ pattern: "squares", spacing: 4, tileGap: 2, tileChecker: 1, direction: "outward" });
   });
 
   it("starts a bark at its tree's size and depth, with the annual rings on the ends", () => {
@@ -458,6 +556,28 @@ describe("the surface texture card in a shape's settings", () => {
     expect(card(panel).textContent).toContain("Picked faces: 1. Only they get the pattern.");
     act(() => button(panel, "Remove this texture group")!.click());
     expect(tabs().map((tab) => tab.textContent)).toEqual(["1Grooves"]);
+  });
+
+  it("copies a textured body's texture onto another textured body, keeping that one's place and further groups (Discussion #2333)", async () => {
+    // The first body carries slates; the second grooves on all but its top, which a knurled group of its own takes.
+    const slates = normalizeSurfaceTexture({ pattern: "roof", roofType: "slate", spacing: 7, depth: 0.8 });
+    const from = surfaceTexturedShape(cylinder, textureSurfacePositions(surfaceTextureInput(cylinder), slates, 150_000).positions, slates)!;
+    const source = mount(from);
+    act(() => button(source.panel, "Copy texture")!.click());
+    expect(card(source.panel).textContent).toContain("Roof copied.");
+    act(() => root?.unmount());
+    container?.remove();
+    const grooves = normalizeSurfaceTexture({ pattern: "grooves" });
+    const knurl = normalizeSurfaceTexture({ pattern: "knurl", faces: [{ at: [0.5, 1, 0.5], normal: [0, 1, 0] }] });
+    const other = { ...cylinder, id: "c2" };
+    const onto = surfaceTexturedShape(other, textureSurfacePositions(surfaceTextureInput(other), grooves, 150_000).positions, grooves, Date.now(), [knurl])!;
+    const { panel, calls } = mount(onto);
+    await act(async () => button(panel, "Paste texture")!.click());
+    // Made at once with the copied slates; the knurled top stays as it was.
+    expect(calls.applied[0]).toMatchObject({ pattern: "roof", roofType: "slate", spacing: 7, depth: 0.8, faces: [] });
+    expect(calls.layers[0]).toHaveLength(1);
+    expect(calls.layers[0][0]).toMatchObject({ pattern: "knurl" });
+    expect(patternShown(panel)).toBe("Roof");
   });
 
   /** A check box of the card by its words. */

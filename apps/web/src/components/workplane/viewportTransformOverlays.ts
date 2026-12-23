@@ -9,23 +9,29 @@ import { type AlignOverlayState, type MirrorOverlayState } from "@/components/wo
 import { type ResolvedAppTheme } from "@/lib/appTheme";
 import { t } from "@/lib/i18n";
 import { horizontalPlacementWorkplane, type PlacementWorkplane } from "@/lib/placementWorkplane";
-import { liftGeometryForFrame, type SelectionFrame } from "@/lib/liftGeometry";
-import { handleClearOfOthers, liftHandleScreenPoint } from "@/components/workplane/transformOverlayTypes";
-import { SLIDE_AXES, SLIDE_HANDLE_KEYS, slideArrowLayout, slideAxisVector } from "@/lib/slideArrows";
+import { cameraLooksUp, liftGeometryForFrame, type SelectionFrame } from "@/lib/liftGeometry";
+import { CORNER_DOT_MIN_SCREEN_DISTANCE, DIMENSION_LABEL_MAX_SCREEN_OFFSET, farHeightHandlePoint, getElevationMeasureKey, handleClearOfOthers, LIFT_HANDLE_MIN_SCREEN_DISTANCE, liftHandleScreenPoint, worldOffsetForScreenDistance } from "@/components/workplane/transformOverlayTypes";
+import { SLIDE_ARROW_MIN_FORESHORTENING, SLIDE_AXES, SLIDE_HANDLE_KEYS, slideArrowLayout, slideAxisVector } from "@/lib/slideArrows";
+import { arrowAnchorInView, insetArea, LIFT_ARROW_EDGE_MARGIN, LIFT_ARROW_NEAR_DISTANCE, reachWithinArea } from "@/lib/arrowAnchor";
+import { freeWorkAreas } from "@/lib/visibleWorkArea";
 import { dimensionMarkNeedsScreenLayout, dimensionMarkScreenPush, isPointInsideTransformBounds, screenSpaceDimensionMark, rotateHandleArrow, rotationPlaneDirectionSign, transformBoundsIntersectClipVolume, transformOverlayScreenPoint, type DimensionMark, type RotationAxis, type RotationPlaneView, type TransformOverlayState } from "@/components/workplane/TransformOverlay";
 import { cuboidCorners, pointAlongAxes } from "@/lib/alignFrame";
 import type { AlignAxis, AlignHandleStatus, AlignTarget, MeasurementAccuracy, WorkplaneShape } from "@/types/layerling";
 import { outwardFaceNormal } from "@/lib/layFlat";
-import { CORNER_SIGNS, DEFAULT_ROUNDED_BOX_CORNER_FILLET, normalizeCornerFillets } from "@/lib/roundedBoxGeometry";
+import { CORNER_SIGNS, DEFAULT_ROUNDED_BOX_CORNER_FILLET, DEFAULT_ROUNDED_BOX_TOP_BOTTOM_FILLET, normalizeCornerFillets, normalizeEndFillets } from "@/lib/roundedBoxGeometry";
 import { spreadRotateArrows, withRotateArrowRooms } from "@/lib/rotateArrowSpacing";
 import { narrowEndWidth, normalizeSlopeSide, shapeSupportsNarrow, shapeSupportsSlope, slopeEndHeight } from "@/lib/slopeAlong";
-import { JOINED_FACE_REACH, nearestFaceTriangle, planarFaceTriangles } from "@/lib/rotationPivot";
+import { JOINED_FACE_REACH, litFaceHolds, nearestFaceTriangle, planarFaceTriangles, type LitFace } from "@/lib/rotationPivot";
 import { roundFaceTriangles } from "@/lib/roundFaceAxis";
 import { flatOrRoundFaceTriangles } from "@/lib/holePatternShapes";
 import { isReferenceImage, referenceImageFacingAxis } from "@/lib/referenceImage";
-import { aimPickRay, firstShapeHit, RENDER_LAYER_SHAPES } from "@/components/workplane/viewportPicking";
+import { aimPickRay, firstShapeHit, RENDER_LAYER_SHAPES, worldTrianglePositions } from "@/components/workplane/viewportPicking";
 import { type ThreeState, type RotationHandleSide, type RotationHandleSides, syncTransformGuideWorldLines, formatMeasure, findShapeObject, disposeChildren } from "@/components/workplane/ViewportOverlays";
 import { MIN_SHAPE_SIZE, RENDER_LAYER_PREVIEWS, clamp, selectionFrameForShapes, shapeResourceId } from "./viewportShapeObjects";
+import { shapeCornerReliefDiameter } from "@/lib/cornerRelief";
+import { keepsRoundFootprint } from "@/lib/workplaneShapes";
+import { groupHasPinnedParts, livePinnedSelections, pinShiftPx, pinnableBoreDiameter, pinnedSizesOf, selectionPinnedAxes, type PinnedSizeAxis } from "@/lib/pinnedSizes";
+import { restoreGroupedChildren } from "@/lib/editorBooleans";
 
 /** World-space offset from the height handle to the lift handle, as a fraction of selection height. */
 export const LIFT_HANDLE_HEIGHT_OFFSET_FRACTION = 0.30;
@@ -59,6 +65,32 @@ export function alwaysVisibleDimensionKeysFor(circular: boolean, elevation: numb
     ...(circular ? [keys.width, keys.height] : [keys.width, keys.depth, keys.height]),
     ...(Math.abs(elevation) > 0.005 ? [keys.lift] : []),
   ];
+}
+
+/**
+ * Masks a transform overlay's always-visible marks for the Q toggle and Detail level:
+ * "Dimensions" hides all automatic size marks, pinned sizes and bore; "Distances" hides the
+ * height above the plate while keeping width, depth, height, pinned sizes and bore (Discussion #2673).
+ * `dimensions` stays untouched so hovering or pinning a handle still shows its mark.
+ */
+export function transformOverlayForDetail(
+  overlay: TransformOverlayState,
+  showDimensions: boolean,
+  showDistances: boolean,
+): TransformOverlayState {
+  if (!showDimensions) {
+    return { ...overlay, alwaysVisibleDimensionKeys: [], pinnedDimensionKeys: [], boreMark: null };
+  }
+  if (!showDistances) {
+    const elevationKey = getElevationMeasureKey(overlay);
+    if (elevationKey && overlay.alwaysVisibleDimensionKeys.includes(elevationKey)) {
+      return {
+        ...overlay,
+        alwaysVisibleDimensionKeys: overlay.alwaysVisibleDimensionKeys.filter((key) => key !== elevationKey),
+      };
+    }
+  }
+  return overlay;
 }
 
 export function liftHandleOffset(liftHeight: number) {
@@ -191,26 +223,52 @@ export function makeDimensionMark(
   const labelOffset = 3.2;
   const midpointWorld = fromWorld.clone().lerp(toWorld, 0.5);
   const edgeMidpoint = project(midpointWorld);
-  let railFrom: { x: number; y: number; visible?: boolean } = project(fromWorld.clone().add(outwardAxis.clone().multiplyScalar(railOffset)));
-  let railTo: { x: number; y: number; visible?: boolean } = project(toWorld.clone().add(outwardAxis.clone().multiplyScalar(railOffset)));
-  let extensionFrom: { x: number; y: number; visible?: boolean } = project(fromWorld.clone().add(outwardAxis.clone().multiplyScalar(railOffset + extensionOverrun)));
-  let extensionTo: { x: number; y: number; visible?: boolean } = project(toWorld.clone().add(outwardAxis.clone().multiplyScalar(railOffset + extensionOverrun)));
-  let labelPoint: { x: number; y: number; visible?: boolean } = project(midpointWorld.clone().add(outwardAxis.clone().multiplyScalar(railOffset + labelOffset)));
+  type ProjectedPoint = { x: number; y: number; visible?: boolean };
+  const offsetPoint = (point: THREE.Vector3, distance: number): ProjectedPoint => project(point.clone().addScaledVector(outwardAxis, distance));
+  const layoutAt = (factor: number) => ({
+    railFrom: offsetPoint(fromWorld, railOffset * factor),
+    railTo: offsetPoint(toWorld, railOffset * factor),
+    extensionFrom: offsetPoint(fromWorld, (railOffset + extensionOverrun) * factor),
+    extensionTo: offsetPoint(toWorld, (railOffset + extensionOverrun) * factor),
+    labelPoint: offsetPoint(midpointWorld, (railOffset + labelOffset) * factor),
+  });
+  const allVisible = (points: Record<string, ProjectedPoint>) => Object.values(points).every((point) => point.visible !== false && Number.isFinite(point.x) && Number.isFinite(point.y));
+  let layout = layoutAt(1);
   // Zoomed far in on a tiny part, the same world offset lands the mark off screen
-  // or behind the camera, where it flips back across the body (#989). Then take
-  // only the outward direction from a tiny world step and place the mark in pixels.
-  const offsetPointsVisible = [railFrom, railTo, extensionFrom, extensionTo, labelPoint].every((point) => point.visible !== false);
-  if (dimensionMarkNeedsScreenLayout(edgeMidpoint, labelPoint, offsetPointsVisible)) {
-    const step = Math.max(fromWorld.distanceTo(toWorld), 0.01) * 0.01;
-    const probe = project(midpointWorld.clone().add(outwardAxis.clone().multiplyScalar(step)));
+  // or behind the camera, where it flips back across the body (#989). Then take a
+  // shorter offset in space, so that the lines keep the perspective of the body: laid
+  // out in pixels along one direction, they stood askew to it (PR #2758).
+  if (dimensionMarkNeedsScreenLayout(edgeMidpoint, layout.labelPoint, allVisible(layout))) {
+    let step = Math.min(Math.max(fromWorld.distanceTo(toWorld), 0.01) * 0.01, (railOffset + labelOffset) * 0.05);
+    let probe = offsetPoint(midpointWorld, step);
+    // A long edge right in front of the camera: a probe behind the camera would point the wrong way.
+    for (let tries = 0; probe.visible === false && tries < 20; tries += 1) {
+      step /= 2;
+      probe = offsetPoint(midpointWorld, step);
+    }
     const length = Math.hypot(probe.x - edgeMidpoint.x, probe.y - edgeMidpoint.y);
     if (Number.isFinite(length) && length > 1e-6) {
-      const direction = { x: (probe.x - edgeMidpoint.x) / length, y: (probe.y - edgeMidpoint.y) / length };
-      ({ railFrom, railTo, extensionFrom, extensionTo, labelPoint } = screenSpaceDimensionMark(
-        from, to, edgeMidpoint, direction, { rail: railOffset, overrun: extensionOverrun, label: labelOffset },
-      ));
+      const halfProbe = offsetPoint(midpointWorld, step / 2);
+      const halfLength = Math.hypot(halfProbe.x - edgeMidpoint.x, halfProbe.y - edgeMidpoint.y);
+      const distance = worldOffsetForScreenDistance(step / 2, halfLength, step, length, DIMENSION_LABEL_MAX_SCREEN_OFFSET);
+      const shorter = distance === null ? null : layoutAt(Math.min(1, distance / (railOffset + labelOffset)));
+      const reach = (start: ProjectedPoint, end: ProjectedPoint) => Math.hypot(end.x - start.x, end.y - start.y);
+      const usable = shorter && allVisible({ from, to, ...shorter })
+        && Math.abs(reach(edgeMidpoint, shorter.labelPoint) - DIMENSION_LABEL_MAX_SCREEN_OFFSET) < 1
+        && Math.max(reach(from, shorter.extensionFrom), reach(to, shorter.extensionTo)) <= 2 * DIMENSION_LABEL_MAX_SCREEN_OFFSET;
+      if (usable) {
+        layout = shorter;
+      } else {
+        // An end of the edge lies right beside or behind the camera, where its lines would run far across the view, or
+        // the outward direction runs straight at the camera: only that direction is of use, in pixels.
+        const direction = { x: (probe.x - edgeMidpoint.x) / length, y: (probe.y - edgeMidpoint.y) / length };
+        layout = screenSpaceDimensionMark(
+          from, to, edgeMidpoint, direction, { rail: railOffset, overrun: extensionOverrun, label: labelOffset },
+        );
+      }
     }
   }
+  const { railFrom, railTo, extensionFrom, extensionTo, labelPoint } = layout;
   // The world offset above shrinks to a few pixels when zoomed out, which puts
   // the label under a rotate handle. Lift the whole mark together so the label
   // keeps its distance without tearing away from its own rail.
@@ -236,6 +294,27 @@ export function makeDimensionMark(
     labelX: labelPoint.x + push.x,
     labelY: labelPoint.y + push.y,
   };
+}
+
+/** Within about 10 degrees of looking straight along a side of the footprint. */
+const END_ON_COSINE = Math.cos((10 * Math.PI) / 180);
+
+/**
+ * The resize handles that drag along a footprint axis the view looks straight along (#2301). In a front view the
+ * corners stand on the side handles and the near and far handles on each other: a drag picked whichever lay on top
+ * and moved the side towards the camera, which the view cannot show. Those handles are left out; the side handles
+ * across the view and the height handle stay.
+ */
+export function resizeHandlesSeenEndOn(lineOfSight: THREE.Vector3, xAxis: THREE.Vector3, zAxis: THREE.Vector3): Set<string> {
+  const keys = new Set<string>();
+  const sight = lineOfSight.clone().normalize();
+  const alongX = Math.abs(sight.dot(xAxis.clone().normalize())) >= END_ON_COSINE;
+  const alongZ = Math.abs(sight.dot(zAxis.clone().normalize())) >= END_ON_COSINE;
+  if (!alongX && !alongZ) return keys;
+  ["near-left", "near-right", "far-right", "far-left"].forEach((key) => keys.add(key));
+  if (alongX) ["left-mid", "right-mid"].forEach((key) => keys.add(key));
+  if (alongZ) ["near-mid", "far-mid"].forEach((key) => keys.add(key));
+  return keys;
 }
 
 export function updateTransformOverlayIfChanged(
@@ -266,9 +345,15 @@ export function updateTransformOverlayDom(state: ThreeState, next: TransformOver
     line.setAttribute("x2", String(guide.x2));
     line.setAttribute("y2", String(guide.y2));
   });
-  const handles = root.querySelectorAll<HTMLElement>(".transform-overlay .transform-handle");
-  next.handles.forEach((handle, index) => {
-    const element = handles[index];
+  // By key, not by place in the list: with the shape locked (#1277) or the touch camera bar showing only some handles
+  // (Discussion #1747) fewer are drawn than computed, and the lift arrow took a corner's place.
+  const handles = new Map<string, HTMLElement>();
+  root.querySelectorAll<HTMLElement>(".transform-overlay .transform-handle").forEach((element) => {
+    const key = element.dataset.handleKey;
+    if (key) handles.set(key, element);
+  });
+  next.handles.forEach((handle) => {
+    const element = handles.get(handle.key);
     if (!element) {
       return;
     }
@@ -281,9 +366,16 @@ export function updateTransformOverlayDom(state: ThreeState, next: TransformOver
     pivotMarker.style.setProperty("--overlay-x", `${next.pivotMarker.x}px`);
     pivotMarker.style.setProperty("--overlay-y", `${next.pivotMarker.y}px`);
   }
-  const rotateHandles = root.querySelectorAll<HTMLElement>(".transform-overlay .rotate-handle");
-  next.rotateHandles.forEach((handle, index) => {
-    const element = rotateHandles[index];
+  // By key, not by index: if a rotate or slide arrow enters or leaves the view during a move drag (for example,
+  // an axis becoming end-on or going behind the camera), index order would put the wrong axis's position on a button
+  // until React commits.
+  const rotateHandles = new Map<string, HTMLElement>();
+  root.querySelectorAll<HTMLElement>(".transform-overlay .rotate-handle").forEach((element) => {
+    const key = element.dataset.handleKey;
+    if (key) rotateHandles.set(key, element);
+  });
+  next.rotateHandles.forEach((handle) => {
+    const element = rotateHandles.get(handle.key);
     if (!element) {
       return;
     }
@@ -293,9 +385,13 @@ export function updateTransformOverlayDom(state: ThreeState, next: TransformOver
     element.querySelector(".rotate-arrow-arc")?.setAttribute("d", handle.arc);
     element.querySelector(".rotate-arrow-heads")?.setAttribute("d", handle.heads);
   });
-  const slideHandles = root.querySelectorAll<HTMLElement>(".transform-overlay .slide-handle");
-  next.slideHandles.forEach((handle, index) => {
-    const element = slideHandles[index];
+  const slideHandles = new Map<string, HTMLElement>();
+  root.querySelectorAll<HTMLElement>(".transform-overlay .slide-handle").forEach((element) => {
+    const key = element.dataset.handleKey;
+    if (key) slideHandles.set(key, element);
+  });
+  next.slideHandles.forEach((handle) => {
+    const element = slideHandles.get(handle.key);
     if (!element) {
       return;
     }
@@ -325,6 +421,7 @@ export function syncTransformOverlay(
 ) {
   if (selectedIds.length < 1 || pv.transformHandlesHidden) {
     syncTransformGuideWorldLines(state, null, theme);
+    boreNumberOwner = "";
     if (overlayRef.current) {
       overlayRef.current = null;
       setOverlay(null);
@@ -336,6 +433,7 @@ export function syncTransformOverlay(
   const frame = selectionFrameForShapes(shapes, selectedIds, activeWorkplane);
   if (!frame) {
     syncTransformGuideWorldLines(state, null, theme);
+    boreNumberOwner = "";
     if (overlayRef.current) {
       overlayRef.current = null;
       setOverlay(null);
@@ -360,6 +458,7 @@ export function syncTransformOverlay(
   }));
   if (!selectionIntersectsView && !keepVisibleDuringInteraction) {
     syncTransformGuideWorldLines(state, null, theme);
+    boreNumberOwner = "";
     if (overlayRef.current) {
       overlayRef.current = null;
       setOverlay(null);
@@ -380,7 +479,11 @@ export function syncTransformOverlay(
   const xFootAxis = frame.xAxis.clone().normalize();
   const yFootAxis = frame.yAxis.clone().normalize();
   const zFootAxis = frame.zAxis.clone().normalize();
-  const showLowerHandles = state.camera.position.clone().sub(frame.center).dot(yFootAxis) < 0;
+  const showLowerHandles = cameraLooksUp(state.camera, yFootAxis);
+  const lineOfSight = flatView
+    ? new THREE.Vector3(0, 0, -1).applyQuaternion(state.camera.quaternion)
+    : frame.center.clone().sub(state.camera.position).normalize();
+  const endOnHandles = resizeHandlesSeenEndOn(lineOfSight, xFootAxis, zFootAxis);
   const footprintY = workplaneFootprintY(frame, activeWorkplane);
   const oppositeY = Math.abs(footprintY - frame.min.y) <= Math.abs(footprintY - frame.max.y)
     ? frame.max.y
@@ -410,12 +513,9 @@ export function syncTransformOverlay(
   const lift = liftGeometryForFrame(frame, activeWorkplane);
   // The up/down arrow points along the shape's own up while moves go along its axes; its height label stays the workplane's.
   const handleLift = moveWorkplane ? liftGeometryForFrame(frame, moveWorkplane) : lift;
-  const showLowerLiftHandle = state.camera.position.clone().sub(frame.center).dot(handleLift.axis) < 0;
+  const showLowerLiftHandle = cameraLooksUp(state.camera, handleLift.axis);
   const liftOffset = liftHandleOffset(handleLift.height);
   const liftBaseWorld = handleLift.pointAt(showLowerLiftHandle ? handleLift.low : handleLift.high);
-  const liftHandle = liftBaseWorld
-    .clone()
-    .addScaledVector(handleLift.axis, showLowerLiftHandle ? -liftOffset : liftOffset);
   const bottom = {
     nearLeft: project(footprintWorld.nearLeft),
     nearRight: project(footprintWorld.nearRight),
@@ -429,6 +529,8 @@ export function syncTransformOverlay(
     left: project(footprintWorld.left),
   };
   const heightPoint = project(showLowerHandles ? lowerCenterWorld : upperCenterWorld);
+  // The middle of the face turned away from the camera, for the second height handle (Discussion #2710).
+  const farHeightPoint = project(showLowerHandles ? upperCenterWorld : lowerCenterWorld);
   // The dots of a body's own settings (slope, narrowing, corner radius) sit on the body itself: for one lying on its
   // side (Discussion #1838), whose handles stand upright on the workplane, they keep the body's own frame.
   const dotFrame = (frame.lying ? selectionFrameForShapes(shapes, selectedIds) : null) ?? frame;
@@ -458,13 +560,67 @@ export function syncTransformOverlay(
           : framePoint(dotFrame, dotFrame.max.x, y, half);
     return project(world);
   })();
-  const liftBasePoint = project(liftBaseWorld);
+  // The lift arrow and the X and Y arrows stand at the middle of the top, or, zoomed in past it, at the nearest point of the
+  // box in view (Discussion #2978). While a drag runs they ride on the body from where they were taken: placed anew at every
+  // step, they would stick to the edge of the view instead of following the pointer.
+  const arrowsHeldBy = keepVisibleDuringInteraction && overlayRef.current?.id === frame.ids.join("|") ? overlayRef.current : null;
+  const heldArrows = arrowsHeldBy?.arrowPlace;
+  const canvas = state.renderer.domElement;
+  const freeAreas = heldArrows ? [] : freeWorkAreas(canvas.ownerDocument ? canvas : null, rect.width, rect.height);
+  const anchorInView = heldArrows ? null : arrowAnchorInView(liftBaseWorld, frame, { camera: state.camera, width: rect.width, height: rect.height, areas: freeAreas });
+  const arrowShift = heldArrows
+    ? new THREE.Vector3(heldArrows.shift.x, heldArrows.shift.y, heldArrows.shift.z)
+    : (anchorInView ?? liftBaseWorld).clone().sub(liftBaseWorld);
+  const arrowsMoved = arrowShift.lengthSq() > 1e-12;
+  const arrowBaseWorld = liftBaseWorld.clone().add(arrowShift);
+  const arrowBasePoint = project(arrowBaseWorld);
+  // A step small enough for the arrows' directions at the distance the camera looks at them from.
+  const arrowWorldStep = Math.max(0.001, (flatView ? cameraDistance : Math.min(cameraDistance, state.camera.position.distanceTo(arrowBaseWorld))) * 0.01);
+  const liftPointAt = (offset: number) => project(arrowBaseWorld.clone().addScaledVector(handleLift.axis, showLowerLiftHandle ? -offset : offset));
+  const liftArrowOffset = (() => {
+    // A height being pulled or a turn changes how far over the top it belongs: only one brought near keeps its distance.
+    if (heldArrows) return heldArrows.near ? Math.min(heldArrows.liftOffset, liftOffset) : liftOffset;
+    if (!anchorInView) return liftOffset;
+    // Close up, its few millimetres over the top reach out of the view: it comes as near as it must to stay in it.
+    const step = liftPointAt(arrowWorldStep);
+    const stepLength = Math.hypot(step.x - arrowBasePoint.x, step.y - arrowBasePoint.y);
+    if (!step.visible || stepLength < 1e-6) return liftOffset;
+    const direction = { x: (step.x - arrowBasePoint.x) / stepLength, y: (step.y - arrowBasePoint.y) / stepLength };
+    const room = Math.max(LIFT_HANDLE_MIN_SCREEN_DISTANCE, ...freeAreas
+      .filter((area) => arrowBasePoint.x >= area.left && arrowBasePoint.x <= area.right && arrowBasePoint.y >= area.top && arrowBasePoint.y <= area.bottom)
+      .map((area) => reachWithinArea(arrowBasePoint, direction, Infinity, LIFT_HANDLE_MIN_SCREEN_DISTANCE, insetArea(area, LIFT_ARROW_EDGE_MARGIN))));
+    // It comes near by as much as the arrows have left the middle of the top: all at once, it would jump by hundreds of px
+    // the moment that leaves the view.
+    const usualPoint = project(liftBaseWorld);
+    const gone = !arrowsMoved ? 0 : usualPoint.visible ? Math.hypot(usualPoint.x - arrowBasePoint.x, usualPoint.y - arrowBasePoint.y) : Infinity;
+    const usualLift = liftPointAt(liftOffset);
+    const usualReach = Math.min(room, usualLift.visible ? Math.hypot(usualLift.x - arrowBasePoint.x, usualLift.y - arrowBasePoint.y) : Infinity);
+    const reach = Math.max(Math.min(room, LIFT_ARROW_NEAR_DISTANCE), usualReach - gone);
+    const fits = (offset: number) => {
+      const point = liftPointAt(offset);
+      return point.visible && Math.hypot(point.x - arrowBasePoint.x, point.y - arrowBasePoint.y) <= reach;
+    };
+    if (fits(liftOffset)) return liftOffset;
+    let near = 0;
+    let far = liftOffset;
+    for (let round = 0; round < 24; round += 1) {
+      const middle = (near + far) / 2;
+      if (fits(middle)) near = middle;
+      else far = middle;
+    }
+    return near;
+  })();
   // A thin body puts the arrow a few pixels from the height handle; it keeps its distance on the screen.
-  const liftPoint = liftHandleScreenPoint(liftBasePoint, project(liftHandle), showLowerLiftHandle);
+  const freeLiftPoint = liftHandleScreenPoint(arrowBasePoint, liftPointAt(liftArrowOffset), showLowerLiftHandle);
+  // Lifted past the camera it has no place on the screen: during a drag it waits where it was, or its button would be taken away.
+  const liftBefore = freeLiftPoint.visible ? undefined : arrowsHeldBy?.handles.find((handle) => handle.kind === "lift");
+  const liftPoint = liftBefore ? { x: liftBefore.x, y: liftBefore.y, visible: true } : freeLiftPoint;
   // Corner radius (like the corner dot in Inkscape): on the top's back edge, where the rounding of the back right corner starts;
   // dragged along the edge, the radius follows. A plain Box has it too, with no radius yet: the first pull turns it into
   // a Rounded box with flat top and bottom. The dot keeps clear of the other handles on the screen.
-  const plainBox = frame.singleShape?.kind === "box" && !frame.singleShape.imagePlate && !((frame.singleShape.radius ?? 0) > 0);
+  // A box hole with corner relief (Discussion #2296) keeps it: rounding its corners would undo the relief.
+  // An open frame keeps it: the Rounded box it turns into stays a frame, its corners rounded (boxFrame.ts).
+  const plainBox = frame.singleShape?.kind === "box" && !frame.singleShape.imagePlate && !((frame.singleShape.radius ?? 0) > 0) && shapeCornerReliefDiameter(frame.singleShape) === 0;
   const cornerShape = frame.singleShape?.kind === "roundedBox" || plainBox ? frame.singleShape : null;
   const polygonShape = frame.singleShape?.kind === "polygon" ? frame.singleShape : null;
   const cornerEntries = (() => {
@@ -482,7 +638,9 @@ export function syncTransformOverlay(
     if (!cornerShape) return [];
     const largest = Math.min(dotFrame.max.x - dotFrame.min.x, dotFrame.max.z - dotFrame.min.z) / 2;
     // With flat top and bottom a Rounded box may give each corner its own radius: then every corner has a dot.
-    const flat = (cornerShape.topBottomFillet ?? 0) <= 1e-4;
+    // Flat at both ends, as the inspector asks (round 35): a round bottom with a flat top keeps the one corner radius.
+    const [topEnd, bottomEnd] = normalizeEndFillets(cornerShape.topBottomFillet ?? DEFAULT_ROUNDED_BOX_TOP_BOTTOM_FILLET, cornerShape.bottomFillet, cornerShape.height);
+    const flat = topEnd <= 1e-4 && bottomEnd <= 1e-4;
     const own = flat ? normalizeCornerFillets(cornerShape.cornerFillets, largest) : undefined;
     const corners = own
       ? own.map((radius, index) => ({ key: `corner-radius-${index}`, radius, sx: CORNER_SIGNS[index].sx, sz: CORNER_SIGNS[index].sz }))
@@ -500,8 +658,30 @@ export function syncTransformOverlay(
       return { point: clear, handle: { key, className: "height-top slope-end", kind: "height" as const, x: clear.x, y: clear.y, title: t("transform.cornerRadius") } };
     });
   })();
+  // The edge dot: the rounding of the top edges, on the front halfway across, where the rounding starts down the front;
+  // dragged up and down, the rounding follows (pulled down it grows). A plain Box has it too: the first pull turns it
+  // into a Rounded box with sharp corners. It keeps clear of the other handles, the corner dots too, sliding along the front.
+  const endEntries = (() => {
+    if (!cornerShape) return [];
+    const height = dotFrame.max.y - dotFrame.min.y;
+    const top = plainBox ? 0 : normalizeEndFillets(cornerShape.topBottomFillet ?? DEFAULT_ROUNDED_BOX_TOP_BOTTOM_FILLET, cornerShape.bottomFillet, height)[0];
+    const midX = (dotFrame.min.x + dotFrame.max.x) / 2;
+    const point = project(framePoint(dotFrame, midX, dotFrame.max.y - top, dotFrame.max.z));
+    // To leave room it slides down the front, along it left or right as the corner dots slide along their edge, or in
+    // over the top: the first way that clears every other handle (seen from above the front's handles crowd together).
+    const others = [bottom.nearLeft, bottom.nearRight, bottom.farRight, bottom.farLeft, mid.near, mid.right, mid.far, mid.left, heightPoint, slopePoint, narrowPoint, liftPoint, ...cornerEntries.map((entry) => entry.point)].filter((other) => other.visible);
+    const ways = [
+      project(framePoint(dotFrame, midX, dotFrame.min.y, dotFrame.max.z)),
+      project(framePoint(dotFrame, dotFrame.min.x, dotFrame.max.y - top, dotFrame.max.z)),
+      project(framePoint(dotFrame, dotFrame.max.x, dotFrame.max.y - top, dotFrame.max.z)),
+      project(framePoint(dotFrame, midX, dotFrame.max.y, (dotFrame.min.z + dotFrame.max.z) / 2)),
+    ];
+    const isClear = (candidate: { x: number; y: number }) => others.every((other) => Math.hypot(other.x - candidate.x, other.y - candidate.y) >= CORNER_DOT_MIN_SCREEN_DISTANCE - 1e-6);
+    const clear = ways.map((way) => handleClearOfOthers(point, { x: way.x - point.x, y: way.y - point.y }, others)).find(isClear) ?? point;
+    return [{ point: clear, handle: { key: "end-radius", className: "height-top slope-end", kind: "height" as const, x: clear.x, y: clear.y, title: t("transform.endRadius") } }];
+  })();
   const liftTargetAngle = THREE.MathUtils.radToDeg(
-    Math.atan2(liftPoint.y - liftBasePoint.y, liftPoint.x - liftBasePoint.x),
+    Math.atan2(liftPoint.y - arrowBasePoint.y, liftPoint.x - arrowBasePoint.x),
   );
   const liftHandleAngle = liftTargetAngle - (showLowerLiftHandle ? 90 : -90);
   const centerPoint = project(frame.center);
@@ -513,6 +693,7 @@ export function syncTransformOverlay(
   const rightOut = xFootAxis;
   const leftOut = xFootAxis.clone().multiplyScalar(-1);
   const heightHandleKey = showLowerHandles ? "bottom-height" : "top-height";
+  const farHeightHandleKey = showLowerHandles ? "top-height" : "bottom-height";
   const liftHandleKey = showLowerLiftHandle ? "lower-shape" : "lift-shape";
   const liftAnchor = lift.pointAt(0);
   const liftTarget = lift.pointAt(lift.elevation);
@@ -552,7 +733,7 @@ export function syncTransformOverlay(
   // (which used to appear together at a corner handle, and independently
   // editable at all, letting the two drift apart).
   // Lying on its side (Discussion #1838) such a body shows its length and its diameter, two marks again.
-  const isCircularFootprint = !frame.lying && (frame.singleShape?.kind === "cylinder" || frame.singleShape?.kind === "star" || frame.singleShape?.kind === "hirth" || frame.singleShape?.kind === "pulley" || frame.singleShape?.kind === "finishingWasher");
+  const isCircularFootprint = !frame.lying && Boolean(frame.singleShape && keepsRoundFootprint(frame.singleShape));
   const footprintDimensionMarks = Object.fromEntries(
     footprintHandleKeys.map((handleKey) => {
       if (isCircularFootprint) {
@@ -579,47 +760,62 @@ export function syncTransformOverlay(
     const outward = xFootAxis.clone().multiplyScalar(Math.sign(cornerX)).addScaledVector(zFootAxis, Math.sign(cornerZ));
     heightEdge = { low, high, outward: outward.lengthSq() > 1e-9 ? outward.normalize() : rightOut, screenX };
   }
-  const heightMark = makeDimensionMark("height", heightHandleKey, "height", heightLabel, heightEdge?.low ?? lowerCenterWorld, heightEdge?.high ?? upperCenterWorld, heightEdge?.outward ?? rightOut, project);
+  const heightMarkFor = (handleKey: string) => makeDimensionMark("height", handleKey, "height", heightLabel, heightEdge?.low ?? lowerCenterWorld, heightEdge?.high ?? upperCenterWorld, heightEdge?.outward ?? rightOut, project);
   // The height value stands at the edge, off the body (DrJones). Pulling the handle far from that edge - or zoomed
   // in so that the edge is out of view - left the value somewhere else or nowhere (#488), so it stands at the
   // handle too, above it (below, for the lower handle), and can be clicked and typed there as well.
-  const heightAtHandle: DimensionMark = {
-    ...heightMark,
-    key: "height-at-handle",
-    labelOnly: true,
-    labelX: heightPoint.x,
-    labelY: heightPoint.y + (showLowerHandles ? 30 : -30),
+  // Each of the two handles has its own pair: a height typed there keeps the face opposite that handle.
+  const heightMarksFor = (handleKey: string, point: { x: number; y: number }): DimensionMark[] => {
+    const heightMark = heightMarkFor(handleKey);
+    const other = handleKey === heightHandleKey ? farHeightPoint : heightPoint;
+    const awayY = Math.abs(point.y - other.y) > 1
+      ? (point.y > other.y ? 30 : -30)
+      : (handleKey === "bottom-height" ? 30 : -30);
+    return [heightMark, {
+      ...heightMark,
+      key: "height-at-handle",
+      labelOnly: true,
+      labelX: point.x,
+      labelY: point.y + awayY,
+    }];
   };
   const dimensionMarks = {
     ...footprintDimensionMarks,
-    [heightHandleKey]: [heightMark, heightAtHandle],
+    [heightHandleKey]: heightMarksFor(heightHandleKey, heightPoint),
+    [farHeightHandleKey]: heightMarksFor(farHeightHandleKey, farHeightPoint),
     [liftHandleKey]: [makeDimensionMark("elevation", liftHandleKey, "elevation", liftLabel, liftAnchor, liftTarget, liftDimensionOutward, project)],
   };
-  const rotationSides = rotationHandleSidesForCamera(state, frame.center, xFootAxis, zFootAxis);
+  // The rotation arrows have a frame of their own when they are to stay with the plate; the size handles keep the body's.
+  const turn = (state.rotationArrowsOnPlate ? selectionFrameForShapes(shapes, selectedIds, activeWorkplane, true) : null) ?? frame;
+  const turnX = turn.xAxis.clone().normalize();
+  const turnY = turn.yAxis.clone().normalize();
+  const turnZ = turn.zAxis.clone().normalize();
+  const turnFootprintY = turn === frame ? footprintY : workplaneFootprintY(turn, activeWorkplane);
+  const rotationSides = rotationHandleSidesForCamera(state, turn.center, turnX, turnZ);
   const sidePoint = (side: RotationHandleSide, y: number) => {
     if (side === "right") {
-      return framePoint(frame, frame.max.x, y, 0);
+      return framePoint(turn, turn.max.x, y, 0);
     }
     if (side === "left") {
-      return framePoint(frame, frame.min.x, y, 0);
+      return framePoint(turn, turn.min.x, y, 0);
     }
     if (side === "near") {
-      return framePoint(frame, 0, y, frame.max.z);
+      return framePoint(turn, 0, y, turn.max.z);
     }
-    return framePoint(frame, 0, y, frame.min.z);
+    return framePoint(turn, 0, y, turn.min.z);
   };
-  const rotateLeftSource = project(sidePoint(rotationSides.x, frame.max.y));
-  const rotateRightSource = project(sidePoint(rotationSides.z, frame.max.y));
-  const rotateBottomSource = project(sidePoint(rotationSides.y, footprintY));
+  const rotateLeftSource = project(sidePoint(rotationSides.x, turn.max.y));
+  const rotateRightSource = project(sidePoint(rotationSides.z, turn.max.y));
+  const rotateBottomSource = project(sidePoint(rotationSides.y, turnFootprintY));
   // With a pivot set, each wheel slides along its face onto the axis through
   // the pivot, so the wheel shows where the selection really turns.
   const customPivot = state.rotationPivot ?? null;
   const onPivotAxis = (faceCenter: THREE.Vector3, axis: THREE.Vector3) => (
     customPivot ? customPivot.clone().addScaledVector(axis, faceCenter.clone().sub(customPivot).dot(axis)) : faceCenter
   );
-  const xFaceCenter = onPivotAxis(sidePoint(rotationSides.x, 0), xFootAxis);
-  const zFaceCenter = onPivotAxis(sidePoint(rotationSides.z, 0), zFootAxis);
-  const yFaceCenter = onPivotAxis(bottomCenterWorld, yFootAxis);
+  const xFaceCenter = onPivotAxis(sidePoint(rotationSides.x, 0), turnX);
+  const zFaceCenter = onPivotAxis(sidePoint(rotationSides.z, 0), turnZ);
+  const yFaceCenter = onPivotAxis(framePoint(turn, 0, turnFootprintY, 0), turnY);
   const pivotScreen = customPivot ? project(customPivot) : null;
   const planeRadius = 154;
   const planeWorldStep = Math.max(0.1, cameraDistance * 0.01);
@@ -667,9 +863,9 @@ export function syncTransformOverlay(
     z: makeWorldPoint(ringCenter ?? zFaceCenter),
   };
   const rotationPlanes: Record<RotationAxis, RotationPlaneView> = {
-    x: makePlaneView(ringCenter ?? xFaceCenter, zFootAxis, yFootAxis, xFootAxis),
-    y: makePlaneView(ringCenter ?? yFaceCenter, xFootAxis, zFootAxis, yFootAxis),
-    z: makePlaneView(ringCenter ?? zFaceCenter, xFootAxis, yFootAxis, zFootAxis),
+    x: makePlaneView(ringCenter ?? xFaceCenter, turnZ, turnY, turnX),
+    y: makePlaneView(ringCenter ?? yFaceCenter, turnX, turnZ, turnY),
+    z: makePlaneView(ringCenter ?? zFaceCenter, turnX, turnY, turnZ),
   };
   const gimbal = gimbalStyle && centerPoint.visible && !cameraInsideSelection
     ? gimbalGeometry(project, ringCenter ?? frame.center, pv.gimbalSpace === "world" ? WORLD_GIMBAL_AXES : { x: xFootAxis, y: yFootAxis, z: zFootAxis }, cameraDistance)
@@ -688,8 +884,9 @@ export function syncTransformOverlay(
     { point: slopePoint, handle: { key: "slope-end", className: "height-top slope-end", kind: "height" as const, x: slopePoint.x, y: slopePoint.y, title: t("transform.slope") } },
     { point: narrowPoint, handle: { key: "narrow-end", className: "height-top slope-end", kind: "height" as const, x: narrowPoint.x, y: narrowPoint.y, title: t("transform.narrow") } },
     ...cornerEntries,
+    ...endEntries,
     { point: liftPoint, handle: { key: liftHandleKey, className: showLowerLiftHandle ? "height-lift lower" : "height-lift", kind: "lift" as const, x: liftPoint.x, y: liftPoint.y, title: t("transform.lift"), angle: liftHandleAngle } },
-  ].filter(({ point }) => point.visible).map(({ handle }) => handle);
+  ].filter(({ point, handle }) => point.visible && !endOnHandles.has(handle.key)).map(({ handle }) => handle);
   const rotationChromeVisible = !cameraInsideSelection && centerPoint.visible;
   // Each arrow is a piece of the circle its axis turns on, built in space so it sits in perspective on the selection.
   const rotateArrowHandle = (
@@ -731,27 +928,32 @@ export function syncTransformOverlay(
   };
   // On a thin body two of them would stand on each other: they keep apart (#2020).
   const rotateHandles = rotationChromeVisible ? withRotateArrowRooms(spreadRotateArrows([
-    rotateLeftSource.visible ? rotateArrowHandle("rotate-left", "screen-left axis-x", xFootAxis, xFaceCenter, sidePoint(rotationSides.x, frame.max.y), yFootAxis) : null,
-    rotateRightSource.visible ? rotateArrowHandle("rotate-right", "screen-right axis-y", zFootAxis, zFaceCenter, sidePoint(rotationSides.z, frame.max.y), yFootAxis) : null,
-    rotateBottomSource.visible ? rotateArrowHandle("rotate-bottom", "screen-bottom axis-z", yFootAxis, yFaceCenter, sidePoint(rotationSides.y, footprintY), xFootAxis) : null,
+    rotateLeftSource.visible ? rotateArrowHandle("rotate-left", "screen-left axis-x", turnX, xFaceCenter, sidePoint(rotationSides.x, turn.max.y), turnY) : null,
+    rotateRightSource.visible ? rotateArrowHandle("rotate-right", "screen-right axis-y", turnZ, zFaceCenter, sidePoint(rotationSides.z, turn.max.y), turnY) : null,
+    rotateBottomSource.visible ? rotateArrowHandle("rotate-bottom", "screen-bottom axis-z", turnY, yFaceCenter, sidePoint(rotationSides.y, turnFootprintY), turnX) : null,
   ].filter((handle): handle is NonNullable<typeof handle> => Boolean(handle)))) : [];
-  // The X and Y arrows (Discussion #1434) stand round the middle of the top, where the lift arrow starts.
-  // Each axis is measured against a step across the view: one seen end on gets no arrow.
-  const liftBaseScreen = liftBasePoint;
+  // The X and Y arrows (Discussion #1434) stand round the point the lift arrow starts from. Each axis is measured against a
+  // step across the view: one seen end on gets no arrow. Placed by what is in view (Discussion #2978) they need neither the
+  // middle of the selection in front of the camera nor the camera outside its box, as the turn arrows do.
+  const slideChromeVisible = rotationChromeVisible || Boolean(anchorInView) || Boolean(heldArrows);
   const cameraRight = new THREE.Vector3(1, 0, 0).applyQuaternion(state.camera.quaternion);
-  const acrossScreen = project(liftBaseWorld.clone().addScaledVector(cameraRight, planeWorldStep));
-  const acrossLength = Math.hypot(acrossScreen.x - liftBaseScreen.x, acrossScreen.y - liftBaseScreen.y);
-  const slideHandles = rotationChromeVisible && liftBaseScreen.visible && acrossLength > 1e-6
+  const acrossScreen = project(arrowBaseWorld.clone().addScaledVector(cameraRight, arrowWorldStep));
+  const acrossLength = Math.hypot(acrossScreen.x - arrowBasePoint.x, acrossScreen.y - arrowBasePoint.y);
+  const slideHandles = slideChromeVisible && arrowBasePoint.visible && acrossLength > 1e-6
     ? slideArrowLayout(
-        liftBaseScreen,
+        arrowBasePoint,
         SLIDE_AXES.map((axis) => {
           const vector = slideAxisVector(moveWorkplane ?? activeWorkplane, axis);
-          const tip = project(liftBaseWorld.clone().add(new THREE.Vector3(vector.x, vector.y, vector.z).multiplyScalar(planeWorldStep)));
-          const dx = tip.x - liftBaseScreen.x;
-          const dy = tip.y - liftBaseScreen.y;
-          return { axis, dx, dy, foreshortening: tip.visible ? Math.hypot(dx, dy) / acrossLength : 0 };
+          const tip = project(arrowBaseWorld.clone().add(new THREE.Vector3(vector.x, vector.y, vector.z).multiplyScalar(arrowWorldStep)));
+          const dx = tip.x - arrowBasePoint.x;
+          const dy = tip.y - arrowBasePoint.y;
+          const foreshortening = tip.visible ? Math.hypot(dx, dy) / acrossLength : 0;
+          // One that is there stays while a drag runs: close up, a short way turns its axis towards the camera, and a button
+          // taken out of the page under the pointer never hears it let go.
+          const held = arrowsHeldBy?.slideHandles.some((handle) => handle.key === SLIDE_HANDLE_KEYS[axis]);
+          return { axis, dx, dy, foreshortening: held ? Math.max(foreshortening, SLIDE_ARROW_MIN_FORESHORTENING) : foreshortening };
         }),
-        liftPoint.visible ? { x: liftPoint.x - liftBasePoint.x, y: liftPoint.y - liftBasePoint.y } : null,
+        liftPoint.visible ? { x: liftPoint.x - arrowBasePoint.x, y: liftPoint.y - arrowBasePoint.y } : null,
       ).map((placement) => ({
         key: SLIDE_HANDLE_KEYS[placement.axis],
         className: `axis-${placement.axis}`,
@@ -760,7 +962,33 @@ export function syncTransformOverlay(
         angle: placement.angle,
         title: t(placement.axis === "x" ? "transform.slideX" : "transform.slideY"),
       }))
-    : [];
+    : arrowsHeldBy?.slideHandles ?? [];
+
+  // The height handle of the face turned away (Discussion #2710): from above the underside's, which pulls the bottom while the top
+  // stays, from below the top's. Every other handle goes before it. One that is there stays there while a drag runs: taken
+  // out of the page under the pointer, a body pulled thin would never hear the button let go.
+  const farHeightSpot = farHeightPoint.visible
+    ? farHeightHandlePoint(farHeightPoint, heightPoint, [
+        ...handles,
+        ...rotateHandles.map(({ x, y }) => ({ x, y, room: 30 })),
+        ...slideHandles.map(({ x, y }) => ({ x, y, room: 30 })),
+      ])
+    : null;
+  const previous = overlayRef.current;
+  const farHeightHeld = keepVisibleDuringInteraction
+    && previous?.id === frame.ids.join("|")
+    && previous.handles.some((handle) => handle.key === farHeightHandleKey);
+  const farHeightDrawn = farHeightSpot ?? (farHeightHeld ? farHeightPoint : null);
+  if (farHeightDrawn) {
+    dimensionMarks[farHeightHandleKey] = heightMarksFor(farHeightHandleKey, farHeightDrawn);
+    // Beside the near one and always the top before the underside: a view tipped over the level during a drag makes the near one
+    // the far one, and a button moved in the page loses the pointer it holds. The style sheet puts the far one below the others.
+    // Their place is right after the size handles, also once the near one has left the view.
+    const afterSizes = handles.findIndex((handle) => handle.kind !== "scale");
+    const start = afterSizes < 0 ? handles.length : afterSizes;
+    const place = handles[start]?.key === heightHandleKey && farHeightHandleKey === "bottom-height" ? start + 1 : start;
+    handles.splice(place, 0, { key: farHeightHandleKey, className: "height-top axis-z height-far", kind: "height" as const, x: farHeightDrawn.x, y: farHeightDrawn.y, title: t("transform.height") });
+  }
 
   // Which mid-edge handle sits on the side of the shape currently facing the
   // camera - same sign convention as showLowerHandles above, so always-visible
@@ -772,6 +1000,14 @@ export function syncTransformOverlay(
   const alwaysVisibleDimensionKeys = dimensionsAlwaysVisible
     ? alwaysVisibleDimensionKeysFor(isCircularFootprint, lift.elevation, { width: widthMidHandleKey, depth: depthMidHandleKey, height: heightHandleKey, lift: liftHandleKey })
     : [];
+  // The sizes pinned on the lone selected body (Discussion #2458), or on the box round several (Discussion #2464), stay
+  // on screen, like the always-visible ones.
+  const pinnedAxes: PinnedSizeAxis[] = frame.singleShape && selectedIds.length === 1
+    ? pinnedSizesOf(frame.singleShape)
+    : selectedIds.length > 1 ? selectionPinnedAxes(shapes, selectedIds) : [];
+  const pinnedDimensionKeys = pinnedAxes
+    .filter((axis) => axis !== "inner" && !(isCircularFootprint && axis === "depth"))
+    .map((axis) => (axis === "width" ? widthMidHandleKey : axis === "depth" ? depthMidHandleKey : heightHandleKey));
 
   // Fork (build 54): a part that keeps its size (fixedSize) offers no resize handles.
   const sizeFixed = selectedIds.some((id) => shapes.find((shape) => shape.id === id)?.fixedSize);
@@ -787,6 +1023,21 @@ export function syncTransformOverlay(
     dimensions: gimbalStyle ? {} : dimensionMarks,
     alwaysVisibleDimensionKeys: gimbalStyle ? [] : alwaysVisibleDimensionKeys,
     gimbal,
+    arrowPlace: { shift: { x: arrowShift.x, y: arrowShift.y, z: arrowShift.z }, liftOffset: liftArrowOffset, near: heldArrows ? heldArrows.near : liftArrowOffset < liftOffset },
+    pinnedDimensionKeys: gimbalStyle ? [] : pinnedDimensionKeys,
+    boreMark: gimbalStyle ? null : boreMarkClearOfChrome(
+      frame.singleShape?.id ?? "",
+      frame.singleShape && selectedIds.length === 1 ? boreDimensionMark("inner-bore", frame.singleShape, frame, accuracy, state.camera.position, { x: rotationSides.x === "right" ? -1 : 1, z: rotationSides.z === "near" ? -1 : 1 }, project) : null,
+      [
+        ...handles.map((handle) => ({ x: handle.x, y: handle.y, halfWidth: 16, halfHeight: 16 })),
+        ...rotateHandles.map((handle) => ({ x: handle.x, y: handle.y, halfWidth: 26, halfHeight: 26 })),
+        ...slideHandles.map((handle) => ({ x: handle.x, y: handle.y, halfWidth: 20, halfHeight: 20 })),
+        // The sizes that stand with it: the always-visible and pinned ones.
+        ...[...new Set([...alwaysVisibleDimensionKeys, ...pinnedDimensionKeys])].flatMap((key) => dimensionMarks[key] ?? []).map((mark) => ({ x: mark.labelX, y: mark.labelY, halfWidth: 58, halfHeight: 16 })),
+      ],
+      rect.width,
+      rect.height,
+    ),
     rotationWheel: rotationWheels.y,
     rotationWheels,
     rotationPlaneCenters,
@@ -798,6 +1049,214 @@ export function syncTransformOverlay(
     updateTransformOverlayDom(state, next);
   }
   updateTransformOverlayIfChanged(overlayRef, setOverlay, next);
+}
+
+/**
+ * The bore of a round tube or ring as a size across its top (Discussion #2458, BigToyBox): the line runs across the opening on a
+ * diagonal, on the face the camera sees, its number off towards the corner named: the slide arrows and the lift arrow lie along the
+ * axes and the rotate handles at the middle of the sides, so a diagonal keeps clear of them. Null for any other body, and for one lying on its side, whose top is not the opening.
+ */
+function boreDimensionMark(
+  key: string,
+  shape: WorkplaneShape,
+  frame: NonNullable<ReturnType<typeof selectionFrameForShapes>>,
+  accuracy: MeasurementAccuracy,
+  cameraPosition: THREE.Vector3,
+  corner: { x: 1 | -1; z: 1 | -1 },
+  project: (point: THREE.Vector3) => { x: number; y: number; visible?: boolean },
+): DimensionMark | null {
+  const bore = frame.lying ? null : pinnableBoreDiameter(shape);
+  if (bore === null) return null;
+  const xAxis = frame.xAxis.clone().normalize();
+  const zAxis = frame.zAxis.clone().normalize();
+  const centreX = (frame.min.x + frame.max.x) / 2;
+  const centreZ = (frame.min.z + frame.max.z) / 2;
+  // The opening on the side the camera sees: from below, that is the bottom face.
+  const boreY = cameraPosition.clone().sub(frame.center).dot(frame.yAxis) < 0 ? frame.min.y : frame.max.y;
+  const mark = makeDimensionMark(
+    key,
+    "inner-bore",
+    "width",
+    formatMeasure(bore, accuracy),
+    framePoint(frame, centreX - (bore / 2) * Math.SQRT1_2 * -corner.z, boreY, centreZ - (bore / 2) * Math.SQRT1_2 * corner.x),
+    framePoint(frame, centreX + (bore / 2) * Math.SQRT1_2 * -corner.z, boreY, centreZ + (bore / 2) * Math.SQRT1_2 * corner.x),
+    xAxis.multiplyScalar(corner.x).addScaledVector(zAxis, corner.z),
+    project,
+  );
+  return [mark.labelX, mark.labelY].every(Number.isFinite) ? mark : null;
+}
+
+/** Where the number stood last, from its first place: it stays there while that is clear, so it does not jump on a small turn of the camera. */
+let boreNumberOffset = { x: 0, y: 0 };
+let boreNumberOwner = "";
+
+/**
+ * The bore's number and pin, moved off the handles and sizes of the selected body: its place is the same point the slide and lift arrows
+ * start from, and which of them stand near depends on the view, so no fixed side stays clear. The rails stay on the bore; only the number moves,
+ * to the nearest of a few places round it that touches none of them.
+ */
+function boreMarkClearOfChrome(
+  ownerId: string,
+  mark: DimensionMark | null,
+  obstacles: Array<{ x: number; y: number; halfWidth: number; halfHeight: number }>,
+  width: number,
+  height: number,
+): DimensionMark | null {
+  // Another body, or none, starts from the first place again.
+  if (!mark || ownerId !== boreNumberOwner) {
+    boreNumberOffset = { x: 0, y: 0 };
+    boreNumberOwner = mark ? ownerId : "";
+  }
+  if (!mark) return null;
+  // The number and, to the right of it, its pin (see pinShiftPx).
+  const left = Math.max(43, 15 + 7.4 * mark.label.length) / 2;
+  const right = pinShiftPx(mark.label) + 11;
+  const hits = (x: number, y: number) =>
+    x - left < 0 || x + right > width || y - 16 < 0 || y + 16 > height
+    || obstacles.some((box) => Math.abs(box.x - (x + (right - left) / 2)) < box.halfWidth + (left + right) / 2 && Math.abs(box.y - y) < box.halfHeight + 16);
+  const at = (offset: { x: number; y: number }) => ({ x: mark.labelX + offset.x, y: mark.labelY + offset.y });
+  const kept = at(boreNumberOffset);
+  if (!hits(kept.x, kept.y)) return boreNumberOffset.x === 0 && boreNumberOffset.y === 0 ? mark : { ...mark, labelX: kept.x, labelY: kept.y };
+  for (const distance of [0, 28, 46, 66, 90, 120]) {
+    for (let step = 0; step < (distance === 0 ? 1 : 8); step += 1) {
+      const angle = (step * Math.PI) / 4;
+      const offset = { x: Math.cos(angle) * distance, y: Math.sin(angle) * distance };
+      const place = at(offset);
+      if (hits(place.x, place.y)) continue;
+      boreNumberOffset = offset;
+      return distance === 0 ? mark : { ...mark, labelX: place.x, labelY: place.y };
+    }
+  }
+  return mark;
+}
+
+/**
+ * One pinned size of a body that is not selected (Discussion #2458): the rails and the number, with the body it belongs
+ * to. A part inside a closed group carries the ids from the group down to it (Discussion #2464), and the overall size of
+ * several bodies their ids.
+ */
+export type PinnedSizeMark = DimensionMark & { shapeId: string; pinAxis: PinnedSizeAxis; partPath?: string[]; selectionIds?: string[]; selectionKey?: string };
+
+export type PinnedSizeOverlayState = { width: number; height: number; marks: PinnedSizeMark[] };
+
+/** The parts of a closed group as they stand in the world, kept while the group stays as it is: drawn on every frame. */
+const restoredPartsCache = new WeakMap<WorkplaneShape, WorkplaneShape[]>();
+
+function restoredParts(group: WorkplaneShape) {
+  const cached = restoredPartsCache.get(group);
+  if (cached) return cached;
+  // A hidden group's own flag is not handed down: restoreGroupedChildren stamps it on every part.
+  const parts = restoreGroupedChildren(group.hidden ? { ...group, hidden: false } : group);
+  restoredPartsCache.set(group, parts);
+  return parts;
+}
+
+/**
+ * The parts with pinned sizes inside a closed group, however deep, as they stand in the world, with the ids from the
+ * group down to each. The parts restored into the world get new ids, so the path takes those the group keeps.
+ */
+function pinnedGroupParts(group: WorkplaneShape, kept: WorkplaneShape = group, path: string[] = []): Array<{ part: WorkplaneShape; parts: WorkplaneShape[]; path: string[] }> {
+  if (!groupHasPinnedParts(kept)) return [];
+  const parts = restoredParts(group);
+  return parts.flatMap((part, index) => {
+    const original = kept.groupedShapes?.[index];
+    // A part hidden in the group is no part of its body.
+    if (!original || part.hidden) return [];
+    const at = [...path, original.id];
+    const own = pinnedSizesOf(original).length > 0 ? [{ part, parts, path: at }] : [];
+    return [...own, ...(original.groupedShapes?.length ? pinnedGroupParts(part, original, at) : [])];
+  });
+}
+
+/**
+ * The pinned sizes of every body that has some, of the parts inside closed groups that have some (Discussion #2464),
+ * and the overall sizes pinned on selections of several bodies. The selected body's or selection's own overlay shows
+ * them too (see pinnedDimensionKeys), so the viewport leaves its marks out while that overlay is up. Each size stands
+ * on the side facing the camera, as the always-visible ones do.
+ */
+export function computePinnedSizeOverlay(
+  state: ThreeState,
+  shapes: WorkplaneShape[],
+  accuracy: MeasurementAccuracy,
+  workplane: PlacementWorkplane,
+): PinnedSizeOverlayState | null {
+  const visible = shapes.filter((shape) => !shape.hidden);
+  const pinned = visible.filter((shape) => pinnedSizesOf(shape).length > 0);
+  const groups = visible.filter((shape) => shape.groupedShapes?.length && groupHasPinnedParts(shape));
+  const selections = livePinnedSelections(shapes);
+  if (pinned.length === 0 && groups.length === 0 && selections.length === 0) return null;
+  const rect = state.renderer.domElement.getBoundingClientRect();
+  state.camera.updateMatrixWorld();
+  const flatView = state.camera instanceof THREE.OrthographicCamera;
+  const project = (point: THREE.Vector3) => {
+    const cameraSpace = point.clone().applyMatrix4(state.camera.matrixWorldInverse);
+    const projected = cameraSpace.clone().applyMatrix4(state.camera.projectionMatrix);
+    return transformOverlayScreenPoint(projected, flatView ? -1 : cameraSpace.z, rect.width, rect.height);
+  };
+  const viewProjection = new THREE.Matrix4().multiplyMatrices(state.camera.projectionMatrix, state.camera.matrixWorldInverse);
+  const marks: PinnedSizeMark[] = [];
+  const addFrame = (key: string, frame: SelectionFrame, axes: readonly PinnedSizeAxis[], owner: Pick<PinnedSizeMark, "shapeId" | "partPath" | "selectionIds" | "selectionKey">) => {
+    // A body outside the view, or behind the camera, has no marks: they would land mirrored on the screen.
+    const inView = transformBoundsIntersectClipVolume(selectionFrameCorners(frame).map((corner) => {
+      const clip = new THREE.Vector4(corner.x, corner.y, corner.z, 1).applyMatrix4(viewProjection);
+      return { x: clip.x, y: clip.y, z: clip.z, w: clip.w };
+    }));
+    if (!inView) return;
+    const xAxis = frame.xAxis.clone().normalize();
+    const zAxis = frame.zAxis.clone().normalize();
+    const cameraView = state.camera.position.clone().sub(frame.center);
+    const nearSide = cameraView.dot(zAxis) >= 0;
+    const rightSide = cameraView.dot(xAxis) >= 0;
+    // A part inside a group is mostly inside its body, a hole all the way: its width and depth stand on the face the
+    // camera sees, top or bottom, where its outline shows, not on the plate deep down (Discussion #2464).
+    const footprintY = owner.partPath ? (cameraView.dot(frame.yAxis.clone().normalize()) >= 0 ? frame.max.y : frame.min.y) : workplaneFootprintY(frame, workplane);
+    const circular = !frame.lying && Boolean(frame.singleShape && keepsRoundFootprint(frame.singleShape));
+    const add = (pinAxis: Exclude<PinnedSizeAxis, "inner">, label: number, from: THREE.Vector3, to: THREE.Vector3, outward: THREE.Vector3) => {
+      const mark = makeDimensionMark(`${key}-${pinAxis}`, `pinned-${pinAxis}`, pinAxis, formatMeasure(label, accuracy), from, to, outward, project);
+      if ([mark.labelX, mark.labelY].every(Number.isFinite)) marks.push({ ...mark, ...owner, pinAxis });
+    };
+    for (const axis of axes) {
+      if (axis === "inner") {
+        const bore = frame.singleShape ? boreDimensionMark(`${key}-inner`, frame.singleShape, frame, accuracy, state.camera.position, { x: 1, z: nearSide ? -1 : 1 }, project) : null;
+        if (bore) marks.push({ ...bore, ...owner, pinAxis: "inner" });
+      } else if (axis === "width") {
+        const z = nearSide ? frame.max.z : frame.min.z;
+        add("width", frame.width, framePoint(frame, frame.min.x, footprintY, z), framePoint(frame, frame.max.x, footprintY, z), zAxis.clone().multiplyScalar(nearSide ? 1 : -1));
+      } else if (axis === "depth" && !circular) {
+        const x = rightSide ? frame.max.x : frame.min.x;
+        add("depth", frame.depth, framePoint(frame, x, footprintY, frame.max.z), framePoint(frame, x, footprintY, frame.min.z), xAxis.clone().multiplyScalar(rightSide ? 1 : -1));
+      } else if (axis === "height") {
+        // The vertical edge standing furthest right on the screen, outside the body, as the selected body's height does.
+        let edge: { low: THREE.Vector3; high: THREE.Vector3; outward: THREE.Vector3; screenX: number } | null = null;
+        for (const [cornerX, cornerZ] of [[frame.min.x, frame.min.z], [frame.max.x, frame.min.z], [frame.max.x, frame.max.z], [frame.min.x, frame.max.z]]) {
+          const low = framePoint(frame, cornerX, frame.min.y, cornerZ);
+          const high = framePoint(frame, cornerX, frame.max.y, cornerZ);
+          const screenX = project(low.clone().lerp(high, 0.5)).x;
+          if (edge && screenX <= edge.screenX) continue;
+          const outward = xAxis.clone().multiplyScalar(Math.sign(cornerX)).addScaledVector(zAxis, Math.sign(cornerZ));
+          edge = { low, high, outward: outward.lengthSq() > 1e-9 ? outward.normalize() : xAxis.clone(), screenX };
+        }
+        if (edge) add("height", frame.height, edge.low, edge.high, edge.outward);
+      }
+    }
+  };
+  for (const shape of pinned) {
+    const frame = selectionFrameForShapes(shapes, [shape.id], workplane);
+    if (frame) addFrame(`pinned-${shape.id}`, frame, pinnedSizesOf(shape), { shapeId: shape.id });
+  }
+  // The parts of a closed group keep their pinned sizes, a hole's diameter among them (Discussion #2464).
+  for (const group of groups) {
+    for (const { part, parts, path } of pinnedGroupParts(group)) {
+      const frame = selectionFrameForShapes(parts, [part.id], workplane);
+      if (frame) addFrame(`pinned-${group.id}-${path.join("-")}`, frame, pinnedSizesOf(part), { shapeId: group.id, partPath: path });
+    }
+  }
+  // The box round several bodies whose overall size was pinned while they were selected together (Discussion #2464).
+  for (const selection of selections) {
+    const frame = selectionFrameForShapes(shapes, selection.ids, workplane);
+    if (frame) addFrame(`pinned-selection-${selection.key}`, frame, selection.axes, { shapeId: selection.ids[0], selectionIds: selection.ids, selectionKey: selection.key });
+  }
+  return marks.length > 0 ? { width: rect.width, height: rect.height, marks } : null;
 }
 
 // The exact box of a drawn surface, kept until it moves or changes: the align overlay asks for
@@ -981,7 +1440,8 @@ export function syncAlignOverlay(
   }
 
   const next = { guides, handles, spreads };
-
+  // The same handles at the same places are not set again with every frame the view renders.
+  if (overlayRef.current && JSON.stringify(overlayRef.current) === JSON.stringify(next)) return;
   overlayRef.current = next;
   setOverlay(next);
 }
@@ -991,6 +1451,7 @@ export function syncMirrorOverlay(
   shapes: WorkplaneShape[],
   selectedIds: string[],
   mirrorMode: boolean,
+  mirrorAnchorId: string | null,
   overlayRef: MutableRefObject<MirrorOverlayState | null>,
   setOverlay: Dispatch<SetStateAction<MirrorOverlayState | null>>,
 ) {
@@ -1006,7 +1467,10 @@ export function syncMirrorOverlay(
     return;
   }
 
-  const frame = selectionFrameForShapes(shapes, selectedIds);
+  const anchorFrame = mirrorAnchorId && selectedIds.length >= 2 && selectedIds.includes(mirrorAnchorId)
+    ? selectionFrameForShapes(shapes, [mirrorAnchorId])
+    : null;
+  const frame = anchorFrame ?? selectionFrameForShapes(shapes, selectedIds);
   if (!frame) {
     clear();
     return;
@@ -1113,7 +1577,7 @@ export function syncMirrorOverlay(
     next.guides = next.guides.filter((guide) => !blocked.has(guide.key));
     next.handles = next.handles.filter((handle) => !blocked.has(handle.axis));
   }
-
+  if (overlayRef.current && JSON.stringify(overlayRef.current) === JSON.stringify(next)) return;
   overlayRef.current = next;
   setOverlay(next);
 }
@@ -1152,6 +1616,7 @@ export function syncLayFlatHover(
     disposeChildren(layer);
     layer.userData.key = undefined;
     layer.userData.joinedLit = undefined;
+    layer.userData.meshLit = undefined;
     layer.visible = false;
     state.needsRender = true;
   };
@@ -1222,21 +1687,32 @@ export function syncLayFlatHover(
     }
     if (normal) joinedTriangle = nearestFaceTriangle(joined, hit.point, normal, JOINED_FACE_REACH);
   }
+  // Still on the face of this mesh already lit, the mesh as it was and standing where it stood: crossing from one of
+  // its triangles to the next, the face need not be searched again (a mesh of 200,000 triangles took tens of
+  // milliseconds for each).
+  const context = `${mesh.uuid}:${theme}:${round}:${shapeResourceId(joined)}`;
+  const version = position instanceof THREE.InterleavedBufferAttribute ? position.data.version : position.version;
+  if (!(joined && joinedTriangle >= 0) && litFaceHolds(layer.userData.meshLit as LitFace | undefined, context, position, version, index, mesh.matrixWorld.elements, hit.faceIndex)) {
+    layer.userData.key = key;
+    return;
+  }
+  let meshLit: LitFace | undefined;
   if (joined && joinedTriangle >= 0) {
     positions = joined;
     triangles = (round === "either" ? flatOrRoundFaceTriangles(joined, joinedTriangle) : planarFaceTriangles(joined, joinedTriangle))?.triangles ?? [joinedTriangle];
   } else if (cornerCount <= 600000) {
-    const world = new Float64Array(cornerCount * 3);
-    for (let offset = 0; offset < cornerCount; offset += 1) {
-      worldCorner(offset);
-      world[offset * 3] = corner.x;
-      world[offset * 3 + 1] = corner.y;
-      world[offset * 3 + 2] = corner.z;
-    }
+    // The mesh's world corners as the picking keeps them: the same numbers, built again only when the mesh or its place
+    // changed, not for every triangle crossed (Antigravity round 33).
+    const world = worldTrianglePositions(mesh as THREE.Mesh<THREE.BufferGeometry>);
     positions = world;
     triangles = (round === "either"
       ? flatOrRoundFaceTriangles(world, hit.faceIndex)
       : round ? roundFaceTriangles(world, hit.faceIndex) : planarFaceTriangles(world, hit.faceIndex))?.triangles ?? triangles;
+    const inFace = new Uint8Array(Math.floor(cornerCount / 3));
+    triangles.forEach((triangle) => {
+      inFace[triangle] = 1;
+    });
+    meshLit = { context, position, version, index, matrix: mesh.matrixWorld.elements.slice(), inFace };
   } else {
     // A very dense mesh is too slow to search on every move: show the one facet.
     const world = new Float64Array(9);
@@ -1266,7 +1742,8 @@ export function syncLayFlatHover(
       depthWrite: false,
       polygonOffset: true,
       polygonOffsetFactor: -3,
-      polygonOffsetUnits: -3,
+      polygonOffsetUnits: -5,
+      clippingPlanes: state.sectionPlane ? [state.sectionPlane] : null,
     }),
   );
   highlight.layers.set(RENDER_LAYER_PREVIEWS);
@@ -1276,6 +1753,7 @@ export function syncLayFlatHover(
   layer.add(highlight);
   layer.userData.key = key;
   layer.userData.joinedLit = joined && joinedTriangle >= 0 ? { joined, theme, vertices } : undefined;
+  layer.userData.meshLit = meshLit;
   layer.visible = true;
   state.needsRender = true;
 }

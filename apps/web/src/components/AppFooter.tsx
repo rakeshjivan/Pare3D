@@ -5,18 +5,13 @@ import { openFeedback } from "@/lib/feedback";
 
 import { Heart, Sparkles } from "lucide-react";
 import { useEffect, useState, type ReactNode } from "react";
-import { guideHref } from "@/lib/guideLinks";
 import { LANGUAGE_INFO, t, type Language } from "@/lib/i18n";
 import { useLanguage } from "@/lib/useLanguage";
 import { PARE_BUILD } from "@/lib/pareUpdate";
-import { SOURCE_CODE_URL, releaseNotesUrl, type AppUpdateInfo } from "@/lib/appUpdate";
+import { SOURCE_CODE_URL, type AppUpdateInfo } from "@/lib/appUpdate";
 import { useAppUpdate } from "@/lib/useAppUpdate";
-import { SHOW_WHATS_NEW_EVENT } from "@/lib/useWhatsNew";
-import { InstallAppHint } from "@/components/InstallAppHint";
-import { TabletHint } from "@/components/TabletHint";
 import { PenHoverTips } from "@/components/PenHoverTips";
-import { SupportNudge } from "@/components/SupportNudge";
-import { supportCardEnabled, supportLink, type SupportSettings } from "@/lib/supportLink";
+import { supportLink, type SupportSettings } from "@/lib/supportLink";
 import { runsOnThisComputer } from "@/lib/appUpdate";
 
 export { SOURCE_CODE_URL };

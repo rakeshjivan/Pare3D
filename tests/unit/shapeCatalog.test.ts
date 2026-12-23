@@ -41,7 +41,7 @@ describe("shape catalog", () => {
     expect(kinds).toContain("heart");
     expect(kinds).toContain("crescent");
 
-    // Star, heart and crescent close the list with the pattern plate, just before the ruler.
+    // Star, heart and crescent close the list with the pattern plate, the picture frame, the window frame, the pipe clamp, the caged ladder, the VESA plate and the building brick, just before the ruler.
     const starIndex = kinds.indexOf("star");
     const heartIndex = kinds.indexOf("heart");
     const crescentIndex = kinds.indexOf("crescent");
@@ -50,7 +50,15 @@ describe("shape catalog", () => {
     expect(heartIndex).toBe(starIndex + 1);
     expect(crescentIndex).toBe(heartIndex + 1);
     expect(pattiesIndex).toBe(crescentIndex + 1);
-    expect(rulerIndex).toBe(pattiesIndex + 1);
+    expect(kinds.indexOf("pictureFrame")).toBe(pattiesIndex + 1);
+    expect(kinds.indexOf("windowFrame")).toBe(pattiesIndex + 2);
+    expect(kinds.indexOf("pipeClamp")).toBe(pattiesIndex + 3);
+    expect(kinds.indexOf("cagedLadder")).toBe(pattiesIndex + 4);
+    expect(kinds.indexOf("entryStairs")).toBe(pattiesIndex + 5);
+    expect(kinds.indexOf("gratingPlatform")).toBe(pattiesIndex + 6);
+    expect(kinds.indexOf("vesaPlate")).toBe(pattiesIndex + 7);
+    expect(kinds.indexOf("brick")).toBe(pattiesIndex + 8);
+    expect(rulerIndex).toBe(pattiesIndex + 9);
     expect(rulerIndex).toBe(kinds.length - 1);
   });
 
@@ -65,12 +73,15 @@ describe("shape catalog", () => {
     expect(kinds.indexOf("snapFit")).toBe(kinds.indexOf("screwBoss") + 1);
     expect(kinds.indexOf("latch")).toBe(kinds.indexOf("snapFit") + 1);
     expect(kinds.indexOf("rib")).toBe(kinds.indexOf("latch") + 1);
-    expect(kinds.indexOf("text")).toBe(kinds.indexOf("rib") + 1);
+    expect(kinds.indexOf("keyhole")).toBe(kinds.indexOf("rib") + 1);
+    expect(kinds.indexOf("text")).toBe(kinds.indexOf("keyhole") + 1);
   });
 
   it("puts Gridfinity right after the spring", () => {
     const kinds = toolbarShapeAssets.map((asset) => asset.kind);
     expect(kinds.indexOf("gridfinity")).toBe(kinds.indexOf("spring") + 1);
+    // The Skådis hook (Discussion #1427), the other storage system, follows it.
+    expect(kinds.indexOf("skadis")).toBe(kinds.indexOf("gridfinity") + 1);
   });
 
   it("no longer offers the honeycomb: the hole pattern tool replaced it (#223)", () => {

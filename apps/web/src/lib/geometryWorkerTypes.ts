@@ -3,7 +3,7 @@ import type { PreparedImportedMeshDisplay } from "@/lib/importedMeshDisplay";
 import type { WorkplaneShape } from "@/types/layerling";
 
 /** What the page asks the geometry worker (workers/geometry.worker.ts) to work out. */
-export type GeometryTask = "group" | "split" | "splitConnectors" | "stl" | "obj" | "step" | "stepExport" | "meshExport" | "estimate" | "simplify" | "simplifyForget" | "face" | "flexi" | "lid" | "lidTop" | "lidRooms" | "boltSplit" | "heightBands" | "mold" | "moldCheck" | "clearance" | "printCheck" | "layerCheck" | "warm" | "threemf";
+export type GeometryTask = "group" | "split" | "splitConnectors" | "stl" | "obj" | "step" | "stepExport" | "meshExport" | "estimate" | "simplify" | "simplifyForget" | "meshOffset" | "sectionShell" | "openWall" | "face" | "flexi" | "adapter" | "lid" | "lidTop" | "lidRooms" | "boltSplit" | "colorSplit" | "heightBands" | "mold" | "moldCheck" | "moldCheckForget" | "clearance" | "printCheck" | "layerCheck" | "overhangFigures" | "warm" | "threemf";
 
 export interface GeometryWorkerRequest {
   requestId: number;
@@ -38,7 +38,9 @@ export function resultMeshes(task: GeometryTask, result: unknown): Array<Importe
   if (task === "group") return [(result as { group?: WorkplaneShape | null }).group?.importedMesh];
   if (task === "split") return ((result as { parts?: WorkplaneShape[] | null }).parts ?? []).map((part) => part.importedMesh);
   if (task === "flexi") return ((result as { links?: WorkplaneShape[] | null }).links ?? []).map((link) => link.importedMesh);
+  if (task === "adapter") return [(result as { adapter?: WorkplaneShape | null }).adapter?.importedMesh];
   if (task === "heightBands") return ((result as { parts?: WorkplaneShape[] | null }).parts ?? []).map((part) => part.importedMesh);
+  if (task === "colorSplit") return ((result as { parts?: WorkplaneShape[] | null }).parts ?? []).map((part) => part.importedMesh);
   if (task === "boltSplit") return ((result as { parts?: WorkplaneShape[] | null }).parts ?? []).map((part) => part.importedMesh);
   if (task === "lid") {
     const made = result as { lid?: WorkplaneShape | null; magnets?: { posts?: WorkplaneShape[] } };
@@ -50,5 +52,7 @@ export function resultMeshes(task: GeometryTask, result: unknown): Array<Importe
   // A simplified mesh becomes a body with exactly these positions and no normals of its own.
   // (A mesh the worker no longer keeps is answered with `missing` and no positions.)
   if (task === "simplify") return (result as { positions?: number[] }).positions ? [{ positions: (result as { positions: number[] }).positions } as ImportedMesh] : [];
+  // A mesh offset (Issue #1562) is not listed: its world positions are moved into the body's own frame on the page, so a
+  // display prepared here for them would never be found.
   return [];
 }

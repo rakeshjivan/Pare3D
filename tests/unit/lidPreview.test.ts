@@ -14,9 +14,12 @@ describe("what the lid panel asks for", () => {
     // A screw lid takes no magnets, hinge, click bumps or handle; a flip-top only goes with a cap.
     const screw = lidPanelAsk(normalizeLidOptions({ type: "screw", magnets: true, hinge: true, clickBumps: true, handle: "tab", latches: 2 }, LID_DEFAULTS));
     expect(screw).toMatchObject({ magnets: false, hinge: false, clickBumps: false, handle: "none", latches: 0 });
-    // A hinge only goes with a plug or a flat lid, end plugs only with a flush hinge.
-    const cap = lidPanelAsk(normalizeLidOptions({ type: "cap", hinge: true, hingeEndPlugs: true }, LID_DEFAULTS));
-    expect(cap.hinge).toBe(false);
+    // A hinge goes with a plug, a flat lid or a cap (Discussion #1220), not with a lip and a rim together; end plugs only
+    // with a flush hinge, which a cap does not take.
+    const both = lidPanelAsk(normalizeLidOptions({ type: "both", hinge: true }, LID_DEFAULTS));
+    expect(both.hinge).toBe(false);
+    const cap = lidPanelAsk(normalizeLidOptions({ type: "cap", hinge: true, hingeStyle: "flush", hingeEndPlugs: true }, LID_DEFAULTS));
+    expect(cap).toMatchObject({ hinge: true, hingeStyle: "outside", hingeEndPlugs: false });
     const plug = lidPanelAsk(normalizeLidOptions({ type: "plug", hinge: true, hingeStyle: "outside", hingeEndPlugs: true }, LID_DEFAULTS));
     expect(plug).toMatchObject({ hinge: true, hingeEndPlugs: false });
     // Latches on the back only without a hinge; clips in place not with a stacking top.
@@ -34,7 +37,7 @@ describe("what the lid panel asks for", () => {
 });
 
 describe("what the lid preview shows", () => {
-  it("shows the lid, its loose parts and what goes onto the body, but nothing cut into the body", () => {
+  it("shows the lid, its loose parts, what goes onto the body and the dimples and notch cut into it", () => {
     const lid = part("lid");
     const parts = lidPreviewParts({
       lid,
@@ -43,12 +46,21 @@ describe("what the lid preview shows", () => {
       magnets: { posts: [part("post-a"), part("post-b")], pockets: [part("pocket", { hole: true })] },
       slide: { cuts: part("grooves", { hole: true }), side: "front", depth: 2, wall: 2, bumps: 1, frame: 0 },
       clickBumps: { count: 4, dimples: part("dimples", { hole: true }) },
+      handle: { style: "notch", notch: part("notch", { hole: true }) },
     });
     const by = (role: string) => parts.filter((p) => p.role === role).map((p) => p.shape.id);
     expect(by("lid")).toEqual(["lid"]);
     expect(by("loose")).toEqual(["pin", "plugs", "clips"]);
     expect(by("body")).toEqual(["knuckles", "cheeks", "post-a", "post-b"]);
-    expect(parts.some((p) => p.shape.hole)).toBe(false);
+    // Discussion #2567: the box side shows where the lid's bumps click in and where a finger lifts it, but not the
+    // hinge's slots, the magnets' pockets or a slide-in lid's grooves.
+    expect(by("cut")).toEqual(["dimples", "notch"]);
+    expect(parts.filter((p) => p.shape.hole).map((p) => p.role)).toEqual(["cut", "cut"]);
+  });
+
+  it("shows no cut for a pull tab, which has no notch", () => {
+    const parts = lidPreviewParts({ lid: part("lid"), handle: { style: "tab", notch: null } });
+    expect(parts.map((p) => p.role)).toEqual(["lid"]);
   });
 
   it("is only the lid for a plain lid", () => {

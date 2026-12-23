@@ -6,6 +6,7 @@
  */
 import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type WheelEvent as ReactWheelEvent } from "react";
 import { createPortal } from "react-dom";
+import { editorKeysHeld } from "@/lib/editorKeyTargets";
 
 export type TrimPoint = [number, number];
 
@@ -75,6 +76,7 @@ export function SculptLassoOverlay({ hint, erase, onDone, onCancel }: {
   useEffect(() => {
     setHost(document.querySelector<HTMLElement>(".workplane-plane"));
     const onKey = (event: KeyboardEvent) => {
+      if (editorKeysHeld()) return;
       if (event.key === "Escape") {
         event.preventDefault(); event.stopPropagation();
         if (corners.current.length) { corners.current = []; press.current = null; setLoop([]); } else onCancel();
@@ -209,6 +211,7 @@ export function SculptBrushOverlay({ hint, radius, erase, onDone, onCancel, live
   useEffect(() => {
     setHost(document.querySelector<HTMLElement>(".workplane-plane"));
     const onKey = (event: KeyboardEvent) => {
+      if (editorKeysHeld()) return;
       if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); onCancel(); }
     };
     window.addEventListener("keydown", onKey, true);

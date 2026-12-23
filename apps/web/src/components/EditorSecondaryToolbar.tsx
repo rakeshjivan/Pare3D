@@ -3,7 +3,7 @@
 import { withBase } from "@/lib/basePath";
 import { GuideHelpLink } from "@/components/GuideHelpLink";
 import { ShapeMenuPanel } from "@/components/workplane/ShapeMenuPanel";
-import { AlertTriangle, Layers3, Magnet, ArrowDownToLine, ArrowUpFromLine, PencilLine, Blend, Check, CircleHelp, Percent, Circle as CircleIcon, Eye, EyeOff, Hexagon as HexagonIcon, ListTree, MoreHorizontal, Pencil, Pentagon as PentagonIcon, Rotate3d, Route as RouteIcon, Search, Square as SquareIcon, Star as StarIcon, Triangle as TriangleIcon, X } from "lucide-react";
+import { AlertTriangle, Layers3, Magnet, ArrowDownToLine, ArrowUpFromLine, PencilLine, Check, CircleHelp, Percent, Circle as CircleIcon, Eye, EyeOff, Hexagon as HexagonIcon, ListTree, MoreHorizontal, Pencil, Pentagon as PentagonIcon, Rotate3d, Route as RouteIcon, Search, Square as SquareIcon, Star as StarIcon, Triangle as TriangleIcon, X } from "lucide-react";
 import { Fragment, useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
 import { useWheelField } from "@/lib/useWheelField";
 import { wheelNextValue } from "@/lib/wheelValueStep";
@@ -71,7 +71,8 @@ import {
   ToolbarSurfaceTextureIcon,
   ToolbarPaintIcon,
   ToolbarStencilBridgeIcon,
-  ToolbarPrintCheckIcon
+  ToolbarPrintCheckIcon,
+  ToolbarAdapterIcon
 } from "./icons";
 import { type SketchPrimitive, type SketchTool } from "./SketchWorkspace";
 import { MORE_SHAPE_IDS, moreShapeIcon, type MoreShapeId } from "@/lib/moreShapes";
@@ -79,10 +80,12 @@ import { HelpMenu } from "./HelpMenu";
 import { InstantTips } from "./InstantTips";
 import { SaveStatus } from "./SaveStatus";
 import { CUT_BELOW_BED_EVENT, PRINT_CHECK_EVENT, SPLIT_TO_FIT_EVENT } from "./PrintCheckPanel";
-import { Brush, ChevronDown, Cookie, Grip, MessageSquareText, PackageOpen, Printer, Worm } from "lucide-react";
+import { Brush, ChevronDown, Cookie, MessageSquareText, PackageOpen, Printer, Worm } from "lucide-react";
 import { PareBuildBadge } from "./PareVersionStatus";
-import { AiToolbarControls } from "./AiPanel";
-import { ArchiveRestore, Signature } from "lucide-react";
+import { ClaudeConnect } from "./ClaudeConnect";
+import { ArchiveRestore, Signature, Split, Presentation, Minimize2, Maximize2, FileText, FilePlus2, FolderPlus, Copy, ClipboardPaste, Eraser, Palette, BookmarkPlus, ArrowLeftRight } from "lucide-react";
+import type { ViewMode } from "@/lib/viewMode";
+import { copiedSurfaceTexture } from "@/lib/surfaceTextureMemory";
 import { OPEN_FILE_BACKUPS_EVENT } from "@/lib/fileBackups";
 import { OPEN_BAUBLE_EVENT } from "@/lib/baubleLithophane";
 import { CommandPalette, type PaletteCommand } from "./workplane/CommandPalette";
@@ -92,17 +95,15 @@ import { OPEN_EXPORT_WINDOW_EVENT, readBambuFormat, readSlicer, SEND_TO_BAMBU_EV
 import { ForkDraftIcon } from "./forkToolbarIcons";
 import { FORK_OVERFLOW_TOOLS, FORK_SHORT_LABELS_EN, FORK_TOOL_HINTS_EN, FORK_TOOL_ICONS, ForkBlendIcon, ForkHomeIcon, ForkReadyPartsIcon, ForkShapesIcon, ForkSpaceOutIcon } from "@/components/forkToolbarIcons";
 import { Import, PaintBucket, ScanSearch, Scissors, Settings as LucideSettings, ShieldCheck, Spline, Squircle, Type, Variable } from "lucide-react";
-import { ThemeSwitch } from "@/components/ThemeSwitch";
 import { SimpleModeSwitch } from "@/components/SimpleModeSwitch";
 import { HelpMenuItems } from "@/components/HelpMenu";
-import { ViewLookSwitch } from "@/components/ViewLookSwitch";
-import { libraryShapeAssets, shapeAssetColor, shapeAssetLabel, shapeAssetMenuLabel } from "@/lib/shapeCatalog";
+import { shapeAssetColor, shapeAssetLabel, shapeAssetMenuLabel } from "@/lib/shapeCatalog";
 import type { CadModifierKind } from "@/lib/cadModifierTypes";
 import type { ShapeAsset, SketchOperation, WorkplaneWorkspaceSettings } from "@/types/layerling";
 import { topTip } from "@/components/topTip";
 import { type TopPanel } from "@/components/workplane/TopActionPanel";
 
-import { OPEN_PARAMETERS_EVENT, MESH_CHECK_EVENT, FILL_HOLE_EVENT, libraryShapeIds, HISTORY_VIEW_COMMANDS, type ToolbarMode } from "@/lib/editorShared";
+import { OPEN_PARAMETERS_EVENT, MESH_CHECK_EVENT, FILL_HOLE_EVENT, libraryShapeIds, pareLibraryShapes, HISTORY_VIEW_COMMANDS, type ToolbarMode } from "@/lib/editorShared";
 
 /* The editor's second toolbar row - the tool groups (Home, Clipboard, History, Shapes, Visibility, Combine, Modify, Mesh, Arrange, Make) and, in sketch mode, the sketch tools. Moved out of LayerlingEditor (build 55). */
 
@@ -548,7 +549,72 @@ export function SecondaryToolbar({
   shapeCustomizations,
   objects,
   onSelectObject,
+  onEditProjectDetails,
+  canMirror,
+  canOffset,
+  canAdapter = false,
+  adapterActive = false,
+  onAdapter,
+  sketchBezierSplit,
+  onSketchBezierSplit,
+  onSketchImportSvg,
+  viewMode = null,
+  onViewModeChange,
+  focusMode = false,
+  onFocusModeChange,
+  onAlignFrame,
+  canAlignFrame = false,
+  alignFrameActive = false,
+  canCopySurfaceTexture = false,
+  onCopySurfaceTexture,
+  onPasteSurfaceTexture,
+  canRemoveSurfaceTexture = false,
+  onRemoveSurfaceTexture,
+  onHideOthers,
+  onInvertSelection,
+  onSelectSameColor,
+  onKeepSelection,
+  selectionSetNames = [],
+  onSelectSet,
+  onNewListFolder,
+  onNewDesignFromSelection,
+  bodyLocked = false,
 }: {
+  /** Opens the window with the design's name and description. */
+  onEditProjectDetails?: () => void;
+  canMirror?: boolean;
+  /** One body or several that Offset can take, each on its own. */
+  canOffset?: boolean;
+  /** Adapter: a piece joining the openings of two bodies. */
+  canAdapter?: boolean;
+  adapterActive?: boolean;
+  onAdapter?: () => void;
+  sketchBezierSplit?: boolean;
+  onSketchBezierSplit?: () => void;
+  onSketchImportSvg?: (construction: boolean) => void;
+  /** The preview or the presentation, null in the usual editor. */
+  viewMode?: ViewMode | null;
+  onViewModeChange?: (mode: ViewMode | null) => void;
+  focusMode?: boolean;
+  onFocusModeChange?: (on: boolean) => void;
+  onAlignFrame?: () => void;
+  canAlignFrame?: boolean;
+  alignFrameActive?: boolean;
+  canCopySurfaceTexture?: boolean;
+  onCopySurfaceTexture?: () => void;
+  onPasteSurfaceTexture?: () => void;
+  canRemoveSurfaceTexture?: boolean;
+  onRemoveSurfaceTexture?: () => void;
+  onHideOthers?: () => void;
+  onInvertSelection?: () => void;
+  onSelectSameColor?: () => void;
+  onKeepSelection?: () => void;
+  selectionSetNames?: readonly string[];
+  onSelectSet?: (name: string) => void;
+  onNewListFolder?: () => void;
+  onNewDesignFromSelection?: () => void;
+  /** Something selected is of locked shape: it can be moved but not changed. */
+  bodyLocked?: boolean;
   toolbarMode: ToolbarMode;
   /** Build 90: the design open - a different one puts the Shapes panel as its pin says. */
   projectId?: string | null;
@@ -1081,7 +1147,7 @@ export function SecondaryToolbar({
     { id: "copy", label: t("editor.tool.copy"), icon: ToolbarCopyIcon, action: onCopy, enabled: hasSelection },
     { id: "paste", label: t("editor.tool.paste"), icon: ToolbarPasteIcon, action: onPaste, enabled: hasClipboard },
     { id: "duplicate", label: t("editor.tool.duplicate"), icon: ToolbarDuplicateIcon, action: onDuplicate, enabled: hasSelection },
-    { id: "delete", label: t("editor.tool.delete"), icon: ToolbarTrashIcon, action: onDelete, enabled: canModifySelection },
+    { id: "delete", label: t("editor.tool.delete"), icon: ToolbarTrashIcon, action: onDelete, enabled: canModifySelection && !bodyLocked },
     { id: "undo", label: t("editor.tool.undo"), icon: ToolbarUndoIcon, action: onUndo, enabled: canUndo, hint: canUndo ? undoHint : null, onHover: onUndoRedoHover },
     { id: "redo", label: t("editor.tool.redo"), icon: ToolbarRedoIcon, action: onRedo, enabled: canRedo, hint: canRedo ? redoHint : null, onHover: onUndoRedoHover },
     { id: "history", label: t("editor.tool.history"), icon: ToolbarHistoryIcon, action: onHistoryView, enabled: canHistoryView, active: historyViewActive },
@@ -1124,7 +1190,7 @@ export function SecondaryToolbar({
     { id: "hull", label: t("hull.title"), icon: Spline, action: onHull ?? build33.onHull, enabled: canHull ?? build33.canHull },
   ];
   const modifyTools = [
-    { id: "mirror", label: t("editor.tool.mirror"), icon: ToolbarMirrorIcon, action: onMirror, enabled: canModifySelection, active: mirrorMode },
+    { id: "mirror", label: t("editor.tool.mirror"), icon: ToolbarMirrorIcon, action: onMirror, enabled: canMirror ?? (canModifySelection && !bodyLocked), active: mirrorMode },
     { id: "pivot", label: t("editor.tool.rotationPivot"), icon: ToolbarRotationPivotIcon, action: onRotationPivot, enabled: canModifySelection, active: rotationPivotActive },
     { id: "array", label: t("editor.tool.array"), icon: ToolbarPatternIcon, action: onArray, enabled: canModifySelection, active: arrayActive },
     { id: "holePattern", label: t("holePattern.title"), icon: ToolbarHolePatternIcon, action: onHolePattern, enabled: canHolePattern, active: holePatternActive },
@@ -1140,7 +1206,7 @@ export function SecondaryToolbar({
     { id: "lid", label: t("editor.tool.lid"), icon: PackageOpen, action: onLid, enabled: canLid || lidActive, active: lidActive },
     ...(onMold ? [{ id: "mold", label: t("editor.tool.mold"), icon: ToolbarMoldIcon, action: onMold, enabled: Boolean(canMold ?? canLid) || Boolean(moldActive), active: Boolean(moldActive) }] : []),
     ...(onCableChannel ? [{ id: "cableChannel", label: t("editor.tool.cableChannel"), icon: ToolbarCableChannelIcon, action: onCableChannel, enabled: Boolean(canCableChannel) || Boolean(cableChannelActive), active: Boolean(cableChannelActive) }] : []),
-    { id: "offset", label: t("editor.tool.offset"), icon: ToolbarOffsetIcon, action: onOffset, enabled: canEdgeModify, active: offsetActive },
+    { id: "offset", label: t("editor.tool.offset"), icon: ToolbarOffsetIcon, action: onOffset, enabled: canOffset ?? canEdgeModify, active: offsetActive },
     { id: "deleteFace", label: t("editor.tool.deleteFace"), icon: ToolbarDeleteFaceIcon, action: onDeleteFace, enabled: canEdgeModify, active: deleteFaceActive && !build33.draftActive },
     { id: "draft", label: t("draft.title"), icon: ForkDraftIcon, action: build33.onDraft, enabled: canEdgeModify, active: build33.draftActive },
     { id: "surfaceText", label: t("editor.tool.surfaceText"), icon: Type, action: build33.onText, enabled: true, active: build33.textActive },
@@ -1154,6 +1220,7 @@ export function SecondaryToolbar({
     { id: "punch", label: t("editor.tool.punch"), icon: ToolbarPunchIcon, action: onPunch, enabled: canCutOut || punchActive, active: punchActive },
     { id: "cookieCutter", label: t("editor.tool.cookieCutter"), icon: Cookie, action: onCookieCutter, enabled: canCookieCutter },
     { id: "loftSketches", label: t("editor.tool.loftSketches"), icon: ToolbarLoftSketchesIcon, action: onLoftSketches, enabled: canLoftSketches },
+    ...(onAdapter ? [{ id: "adapter", label: t("editor.tool.adapter"), icon: ToolbarAdapterIcon, action: onAdapter, enabled: canAdapter || adapterActive, active: adapterActive }] : []),
   ];
   // Fork (build 32): the tools for an imported mesh, in a section of their own that shows only while one is selected.
   const meshTools = [
@@ -1335,6 +1402,11 @@ export function SecondaryToolbar({
       plain("shortcuts", t("editor.keyboardShortcuts"), helpGroup, true, onShortcuts, { icon: ToolbarKeyboardIcon }),
       plain("interactive-help", t("interactiveHelp.title"), helpGroup, true, onInteractiveHelp, { icon: CircleHelp, active: interactiveHelpActive }),
     ];
+    // Preview and presentation, in the 3D view and in an open sketch.
+    const viewModeCommands = onViewModeChange ? [
+      plain("view-preview", viewMode === "preview" ? t("viewMode.leavePreview") : t("viewMode.preview"), t("shortcuts.group.view"), true, () => onViewModeChange(viewMode === "preview" ? null : "preview"), { icon: Eye, active: viewMode === "preview" }),
+      plain("view-presentation", viewMode === "presentation" ? t("viewMode.leavePresentation") : t("viewMode.presentation"), t("shortcuts.group.view"), true, () => onViewModeChange(viewMode === "presentation" ? null : "presentation"), { icon: Presentation, active: viewMode === "presentation" }),
+    ] : [];
     if (toolbarMode === "sketch") {
       const modeGroup = t("palette.group.mode");
       const modeCommand = plain("mode-geometry", t("palette.switchGeometry"), modeGroup, true, () => selectToolbarMode("geometry"));
@@ -1358,6 +1430,11 @@ export function SecondaryToolbar({
         plain("sketch-bezier", t("sketch.bezier"), drawGroup, true, () => onSketchTool("bezier"), { icon: SKETCH_PALETTE_ICONS.bezier, active: sketchTool === "bezier" }),
         plain("sketch-smooth", t("sketch.smooth"), drawGroup, true, () => onSketchTool("smooth"), { icon: SKETCH_PALETTE_ICONS.smooth, active: sketchTool === "smooth" }),
         plain("sketch-freehand", t("sketch.freehand"), drawGroup, true, () => onSketchTool("freehand"), { icon: Signature, active: sketchTool === "freehand", keywords: ["scribble", "freehand", "draw", "pen", "pencil", "kritzeln", "freihand"] }),
+        ...(onSketchBezierSplit ? [plain("sketch-bezier-split", t("sketch.bezierSplit"), drawGroup, true, onSketchBezierSplit, { icon: Split, active: Boolean(sketchBezierSplit), keywords: ["bezier", "split", "handles", "cusp", "independent"] })] : []),
+        ...(onSketchImportSvg ? [
+          plain("sketch-import-svg", t("sketch.importSvg"), drawGroup, true, () => onSketchImportSvg(false), { icon: ToolbarImportIcon }),
+          plain("sketch-import-svg-construction", t("sketch.importSvgConstruction"), drawGroup, true, () => onSketchImportSvg(true), { icon: ToolbarConstructionLineIcon }),
+        ] : []),
         plain("sketch-construction", t("sketch.construction"), drawGroup, true, () => onSketchConstruction?.(), { icon: ToolbarConstructionLineIcon, active: Boolean(sketchConstruction), keywords: ["construction", "guide", "helper", "hilfslinie", "hilfs", "konstruktion"] }),
         plain("sketch-from-middle", t("sketch.fromMiddle"), drawGroup, true, () => onSketchFromMiddle?.(), { icon: ToolbarMiddleLineIcon, active: Boolean(sketchFromMiddle), keywords: ["middle", "center", "centre", "mitte", "mittellinie", "symmetric", "symmetrisch"] }),
         ...sketchShapeMenuItems.map(({ primitive, label, icon }) => plain(
@@ -1374,6 +1451,7 @@ export function SecondaryToolbar({
         plain("sketch-chamfer", t("sketch.chamferCorner"), selectGroup, Boolean(canFilletSketchPoint), () => onSketchCornerDialog?.(sketchCornerDialog === "chamfer" ? null : "chamfer"), { icon: ToolbarChamferIcon, active: sketchCornerDialog === "chamfer" }),
         plain("sketch-fillet", t("sketch.filletCorner"), selectGroup, Boolean(canFilletSketchPoint), () => onSketchCornerDialog?.(sketchCornerDialog === "fillet" ? null : "fillet"), { icon: ToolbarFilletIcon, active: sketchCornerDialog === "fillet" }),
         plain("sketch-erase", t("sketch.erase"), selectGroup, true, () => onSketchTool("erase"), { icon: SKETCH_PALETTE_ICONS.erase, active: sketchTool === "erase" }),
+        ...viewModeCommands,
         ...sketchClipboardTools.map((tool) => fromTool(tool, t("editor.group.clipboard"))),
         plain("sketch-undo", t("editor.tool.undo"), t("editor.group.history"), sketchCanUndo, onSketchUndo, { icon: ToolbarUndoIcon }),
         plain("sketch-redo", t("editor.tool.redo"), t("editor.group.history"), sketchCanRedo, onSketchRedo, { icon: ToolbarRedoIcon }),
@@ -1390,7 +1468,7 @@ export function SecondaryToolbar({
     return [
       ...leftTools.slice(0, 4).map((tool) => fromTool(tool, t("editor.group.clipboard"))),
       ...leftTools.slice(4).map((tool) => fromTool(tool, t("editor.group.history"))),
-      ...libraryShapeAssets.map((shape) => plain(
+      ...pareLibraryShapes.map((shape) => plain(
         `shape-${shape.id}`,
         t("palette.addShape", { shape: shapeAssetMenuLabel(shape) }),
         shapesGroup,
@@ -1420,8 +1498,22 @@ export function SecondaryToolbar({
       ...combineTools.map((tool) => fromTool(tool, t("editor.group.combine"))),
       ...modifyTools.map((tool) => fromTool(tool, t("editor.group.modify"))),
       plain("carry", t("contextMenu.carry"), t("editor.group.arrange"), canModifySelection, onCarryOntoFace, { icon: ArrowDownToLine }),
-      plain("scalePercent", t("scalePercent.title"), t("editor.group.modify"), canModifySelection, onScalePercent, { icon: Percent, active: scalePercentActive }),
+      plain("scalePercent", t("scalePercent.title"), t("editor.group.modify"), canModifySelection && !bodyLocked, onScalePercent, { icon: Percent, active: scalePercentActive }),
       ...arrangeTools.map((tool) => fromTool(tool, t("editor.group.arrange"))),
+      ...(onAlignFrame ? [plain("alignFrame", t("inspector.alignFrame"), t("editor.group.arrange"), canAlignFrame, onAlignFrame, { icon: ToolbarLayFlatIcon, active: alignFrameActive })] : []),
+      ...(onHideOthers ? [plain("hide-others", t("contextMenu.hideOthers"), visibilityGroup, hasSelection, onHideOthers, { icon: EyeOff })] : []),
+      ...(onInvertSelection ? [plain("invert-selection", t("contextMenu.invertSelection"), t("shortcuts.group.selection"), true, onInvertSelection, { icon: ArrowLeftRight })] : []),
+      ...(onSelectSameColor ? [plain("select-same-colour", t("contextMenu.selectSameColor"), t("shortcuts.group.selection"), hasSelection, onSelectSameColor, { icon: Palette })] : []),
+      ...(onKeepSelection ? [plain("keep-selection", t("selectionSets.save"), t("shortcuts.group.selection"), hasSelection, onKeepSelection, { icon: BookmarkPlus })] : []),
+      ...(onSelectSet ? selectionSetNames.map((name) => plain(`selection-set:${name}`, t("selectionSets.command", { name }), t("shortcuts.group.selection"), true, () => onSelectSet(name), { icon: BookmarkPlus })) : []),
+      ...(onNewListFolder ? [plain("new-list-folder", t("folders.fromSelection"), t("shortcuts.group.selection"), hasSelection, onNewListFolder, { icon: FolderPlus })] : []),
+      ...(onNewDesignFromSelection ? [plain("new-design-from-selection", t("newFromSelection.command"), t("shortcuts.group.selection"), hasSelection, onNewDesignFromSelection, { icon: FilePlus2 })] : []),
+      ...(onCopySurfaceTexture ? [plain("surface-texture-copy", t("inspector.surfaceCopy"), t("editor.group.modify"), canCopySurfaceTexture, onCopySurfaceTexture, { icon: Copy })] : []),
+      ...(onPasteSurfaceTexture ? [plain("surface-texture-paste", t("inspector.surfacePaste"), t("editor.group.modify"), hasSelection && copiedSurfaceTexture() !== null, onPasteSurfaceTexture, { icon: ClipboardPaste })] : []),
+      ...(onRemoveSurfaceTexture ? [plain("surface-texture-remove", t("inspector.surfaceRemove"), t("editor.group.modify"), canRemoveSurfaceTexture, onRemoveSurfaceTexture, { icon: Eraser })] : []),
+      ...viewModeCommands,
+      ...(onFocusModeChange ? [plain("focus-mode", focusMode ? t("focusMode.leave") : t("focusMode.enter"), t("shortcuts.group.view"), true, () => onFocusModeChange(!focusMode), { icon: focusMode ? Minimize2 : Maximize2, active: focusMode })] : []),
+      ...(onEditProjectDetails ? [plain("name-and-description", t("dashboard.nameAndDescription"), manageGroup, true, onEditProjectDetails, { icon: FileText })] : []),
       plain("note", t("editor.tool.note"), manageGroup, true, onNoteTool, { icon: ToolbarNoteIcon, active: noteMode }),
       plain("import", t("editor.import"), manageGroup, true, () => onTopPanel("import"), { icon: ToolbarImportIcon }),
       plain("attachments", t("editor.attachments"), manageGroup, true, () => onTopPanel("attachments"), { icon: ToolbarAttachmentsIcon, keywords: ["attachment", "file", "notes", "instructions", "readme"] }),
@@ -1503,7 +1595,7 @@ export function SecondaryToolbar({
                 </>
               ) : null}
               <div className="shape-menu-list">
-                {libraryShapeAssets.map((shape) => (
+                {pareLibraryShapes.map((shape) => (
                   <Fragment key={shape.id}>
                   <button
                     className="shape-menu-item"
@@ -1765,6 +1857,16 @@ export function SecondaryToolbar({
                     <button className={`toolbar-icon sketch-tool-icon ${sketchTool === "freehand" ? "active" : ""}`} type="button" aria-label={t("sketch.freehand")} title={t("sketch.freehandHint")} onClick={() => onSketchTool("freehand")}>
                       <Signature className="sketch-freehand-icon" aria-hidden="true" />
                     </button>
+                    {onSketchBezierSplit && (sketchTool === "bezier" || sketchTool === "select" || sketchTool === "refine") ? (
+                      <button className={`toolbar-icon sketch-tool-icon sketch-bezier-split-toggle ${sketchBezierSplit ? "active" : ""}`} type="button" aria-pressed={Boolean(sketchBezierSplit)} aria-label={t("sketch.bezierSplit")} title={t("sketch.bezierSplitHint")} onClick={onSketchBezierSplit}>
+                        <Split className="sketch-freehand-icon" aria-hidden="true" />
+                      </button>
+                    ) : null}
+                    {onSketchImportSvg ? (
+                      <button className="toolbar-icon sketch-tool-icon sketch-import-svg-toggle" type="button" data-layerling-tool="sketch-import-svg" aria-label={t("sketch.importSvg")} title={t("sketch.importSvgHint")} onClick={() => onSketchImportSvg(false)}>
+                        <ToolbarImportIcon />
+                      </button>
+                    ) : null}
                     <button className={`toolbar-icon sketch-tool-icon sketch-construction-toggle ${sketchConstruction ? "active" : ""}`} type="button" aria-pressed={Boolean(sketchConstruction)} aria-label={t("sketch.construction")} title={t("sketch.constructionHint")} onClick={onSketchConstruction}>
                       <ToolbarConstructionLineIcon />
                     </button>
@@ -2071,8 +2173,8 @@ export function SecondaryToolbar({
               <Import aria-hidden="true" />
               <span>{t("editor.import")}</span>
             </button>
-            {/* Build 126: AI design, with the ChatGPT / Gemini switch (desktop app only). */}
-            <AiToolbarControls />
+            {/* Build 141: Connect Claude (desktop app only). */}
+            <ClaudeConnect />
             <div className="toolbar-section toolbar-actions-section" data-group="manage">
               <div className="action-buttons">
                 <button className="action-icon-button" aria-label={t("editor.workspaceSettings")} title={t("editor.workspaceSettings")} data-tip={topTip(t("editor.workspaceSettings"), "units, grid, plate and appearance")} onClick={() => window.dispatchEvent(new Event("layerling:open-workspace-settings"))}>

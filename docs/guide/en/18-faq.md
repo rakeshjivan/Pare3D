@@ -1,6 +1,6 @@
 ---
 title: Frequent questions
-summary: Short answers to what people ask most, about saving, large models, fillets, AI and printing, each with the way to the full explanation.
+summary: Short answers to what people ask most, about saving, large models, fillets, Claude and printing, each with the way to the full explanation.
 contents: questions
 ---
 
@@ -26,6 +26,18 @@ More: [Your designs, your backup](chapter:files-and-saving#your-designs-your-bac
 
 More: [Where your designs live](chapter:files-and-saving#where-your-designs-live) and [Earlier versions](chapter:files-and-saving#earlier-versions)
 
+### How do I back up into a folder on an iPhone or iPad?
+
+On an iPhone or iPad, {{ui:dashboard.backupAll}} hands the ZIP file to the share menu. Choose "Save to Files" there and a folder, on the iPad or in iCloud Drive for example. If packing takes longer, a tap on {{ui:status.backupShareNow}} in the message opens the menu, since Safari wants a fresh tap for it. If you close the menu without saving, the message offers {{ui:status.saveAsDownload}}. As a download, Safari asks "Do you want to download … on rakeshjivan.github.io?"; it means downloading from the Pare 3D page.
+
+More: [Backing up and passing on](chapter:files-and-saving#backing-up-and-passing-on)
+
+### Files from Dropbox are missing in Pare 3D on an iPad. What now?
+
+Pare 3D only sees what the Files app shows, because the file window on an iPad is the one of the system. If folders or files are missing there although the Dropbox app shows them, open Dropbox on the iPad, go to Account → Settings → Files and choose “Convert all to classic integration”. Then open Files and look at Dropbox again.
+
+More: [Backing up and passing on](chapter:files-and-saving#backing-up-and-passing-on)
+
 ### Which backup ZIPs do I need to keep?
 
 Each ZIP from {{ui:dashboard.backupAll}} holds every design at that moment, with its folders and your custom shapes, so the newest one alone brings everything back. Older ZIPs are only needed for a design you have deleted since or for an older state of a design. Keeping the last few and one per month is plenty.
@@ -34,7 +46,7 @@ More: [Backing up and passing on](chapter:files-and-saving#backing-up-and-passin
 
 ### How do I take a design to another computer or browser?
 
-Save it as a .lyl file from the export window and open that file on the other computer from the start page. For all designs at once, use {{ui:dashboard.backupAll}} here and {{ui:dashboard.restoreBackup}} there; designs that are already present are not added twice.
+Save it as a .lyl file from the export window and open that file on the other computer from the start page. For all designs at once, use {{ui:dashboard.backupAll}} here and {{ui:dashboard.restoreBackup}} there; designs that are already present are not added twice. Where the backup has a newer version of a design that is already there, you are asked: {{ui:backupDiffers.replace}} or {{ui:backupDiffers.copy}}. That way two computers stay in step: {{ui:dashboard.backupAll}} on one, {{ui:dashboard.restoreBackup}} on the other.
 
 More: [Backing up and passing on](chapter:files-and-saving#backing-up-and-passing-on)
 
@@ -43,6 +55,18 @@ More: [Backing up and passing on](chapter:files-and-saving#backing-up-and-passin
 In a web browser, the designs stored there are deleted, and so are the earlier versions kept with them. The app keeps its designs on disk and is not affected. A ZIP from {{ui:dashboard.backupAll}}, your .lyl files and a backup folder on your disk are not touched. Back up first, then clear.
 
 More: [Your designs, your backup](chapter:files-and-saving#your-designs-your-backup)
+
+### My settings do not stick for new designs. What do I do?
+
+Changes in the settings window apply to the design that is open. To start every new design with them, and every STL or 3MF file you open, press {{ui:workspace.makeDefault}} at the bottom of the settings window; the button then shows {{ui:workspace.defaultSaved}}. {{ui:inspector.saveDefaults}} in a shape's properties keeps only the size, settings and colour of that kind of shape. A .lyl file brings its own settings; {{ui:workspace.useMyDefault}} gives such a design yours. In the web version the default is kept in the browser's storage, so clearing the browser's data, also when it closes, takes it away.
+
+More: [The settings window](chapter:view-and-workplane#the-settings-window)
+
+### How do I reuse parts in other designs?
+
+For a part you want to put into many designs, keep it in the {{ui:myShapes.title}}: select it, open the shape library and click {{ui:myShapes.saveSelection}}. In any design one click or a drag puts it in. If the selected parts should rather become a design of their own, to start something new from them, use {{ui:newFromSelection.command}}; the design you are in stays as it is.
+
+More: [Custom shapes](chapter:shapes#custom-shapes), [New design from selection](chapter:shapes#new-design-from-selection)
 
 ### How do I get back to an earlier state?
 
@@ -72,7 +96,7 @@ More: [Installing as an app](chapter:offline-and-install#installing-as-an-app)
 
 ### How does Pare 3D get updates?
 
-By itself. A few seconds after it opens, and every few hours while it stays open, it looks for a newer build and downloads it in the background; the line at the top right of the start page says what it found. Open Pare 3D again, or click Reload there, and you are on it. Your open design is saved first. Restart your own AI client afterwards so it sees new tools.
+By itself. A few seconds after it opens, and every few hours while it stays open, it looks for a newer build and downloads it in the background; the line at the top right of the start page says what it found. Open Pare 3D again, or click Reload there, and you are on it. Your open design is saved first.
 
 More: [Updates](chapter:offline-and-install#updates)
 
@@ -82,31 +106,61 @@ Because the 3D view is not tall enough for it in one column; in two, none of its
 
 More: [The camera bar](chapter:view-and-workplane#the-camera-bar)
 
-## AI
+### My 3D mouse is not picked up or turns the wrong way. What can I do?
 
-### How do I let an AI design for me?
+In Chrome or Edge, open the settings and under {{ui:workspace.controls}} click {{ui:workspace.spaceMouseConnect}}, then choose the device; this is needed only once. The browser also finds some 3D mice as a game controller: Pare 3D then takes such a mouse up as soon as you move the cap, without that click. A direction that feels the wrong way round you tick under the button; both ways keep their ticked directions apart. The extra buttons of the mouse are not used. In Firefox and Safari, or with 3Dconnexion's driver 3DxWare, tick {{ui:workspace.spaceMouse3dx}} instead: 3DxWare then moves the view in every browser, and the mouse's buttons can run Pare 3D's commands, set in 3DxWare's own settings.
 
-Open the AI panel in the app and type or say what you want; you can also drop in a picture. It runs on your own ChatGPT plan (sign in with ChatGPT) or on Gemini through Google Antigravity, so there are no API credits to pay. In a web browser the AI panel is not there.
+More: [Moving around](chapter:view-and-workplane#moving-around)
 
-More: [AI design in the app](chapter:ai-with-mcp#ai-design-in-the-app)
+### Clicking Top on the view cube spins my whole design. Why?
 
-### Can my own AI program work in Pare 3D?
+Top always turns the view so the front of the plate is at the bottom. If you were looking from the back or a side, the design swings round to get there. To keep the view turned as it stands, open the settings and under {{ui:workspace.appearance}} switch on {{ui:workspace.viewCubeKeepsTurn}}: Top and Bottom, and the keys [[5]] and [[6]], then look straight down or up and keep the turn, rounded to the nearest quarter turn.
 
-Yes, any program that speaks MCP, such as Claude Code, Claude Desktop, Codex or Antigravity. The bridge to the editor runs on your own computer, inside the app; a chat on a website or in a phone app cannot reach it.
+More: [Appearance: the view](chapter:view-and-workplane#appearance-the-view)
 
-More: [Your own AI client](chapter:ai-with-mcp#your-own-ai-client) and [Setting up](chapter:ai-with-mcp#setting-up)
+### Clicking a side of the view cube locks the view. How do I turn it freely?
 
-### Gemini CLI no longer works – what now?
+With {{ui:workspace.viewCubeLocksSideView}} switched on (it is off by default), clicking a side of the view cube, or pressing [[1]] to [[6]], holds the view flat to that side until you release it with [[Esc]], the padlock on the cube or the same side again. To turn the view freely right away instead, open the settings and under {{ui:workspace.appearance}} switch off {{ui:workspace.viewCubeLocksSideView}}. This holds for every design in this browser.
 
-Since June 2026 Google no longer lets personal accounts use Gemini CLI. Pare 3D uses Google Antigravity's command-line tool `agy` instead; the AI panel shows how to install it and sign in.
+More: [Appearance: the view](chapter:view-and-workplane#appearance-the-view)
 
-More: [Gemini & Antigravity](chapter:ai-with-mcp#gemini-antigravity)
+### Why do two flush faces flicker, or how do I see that two faces are flush?
 
-### Which data goes to the AI's provider?
+Open the settings and look under {{ui:workspace.appearance}} for {{ui:workspace.flushFaces}}. By default it is set to {{ui:workspace.flushFacesHatch}}, which keeps flush faces from flickering and marks overlapping flat faces of selected bodies against all other visible bodies with calm diagonal hatching (very fine meshes over 20,000 triangles are skipped). Choose {{ui:workspace.flushFacesCalm}} if you prefer a calm view without any marks, or {{ui:workspace.flushFacesFlicker}} to bring back the classic depth flicker (which varies by graphics card and browser).
 
-What the AI reads: your request, a picture you add, the objects of the open design and the pictures of the view it takes. That goes to the provider of the AI you chose like anything else you type there. The bridge itself runs on your computer, and without an AI nothing leaves it. Meshes made from a picture are made on your own Mac.
+More: [Appearance: axis arrows and edge lines](chapter:view-and-workplane#appearance-axis-arrows-and-edge-lines)
 
-More: [What the AI can do](chapter:ai-with-mcp#what-the-ai-can-do)
+### Measurements or handles cover my small part. How do I hide them?
+
+[[Q]] hides the measurements and [[Shift+Q]] the handles around the selection; the same key brings them back. The arrow keys and dragging still work meanwhile, and holding [[V]] shows everything for a moment. To put away more, such as the grid or the guide lines, use {{ui:detail.title}} in the view bar.
+
+More: [Detail level](chapter:view-and-workplane#detail-level)
+
+### Can I move tool panels or menus onto a second monitor?
+
+No, they stay inside Pare 3D's window. For two monitors, use {{ui:camera.secondView}} in the view bar to open a second 3D view of your design in its own window. Inside the main window the tool panels can be moved or collapsed to leave room for the workplane.
+
+More: [Looking around and the workplane](chapter:view-and-workplane)
+
+## Claude
+
+### How do I let Claude design for me?
+
+Press **Connect Claude** in the top row of the app, add Pare 3D to the Claude app and ask for a part in a new chat. Claude builds in the design you have open. It runs on your own Claude plan, with no key to enter and nothing extra to pay to Pare 3D.
+
+More: [Connect Claude](chapter:ai-with-mcp#connect-claude)
+
+### Claude says Pare 3D is not running – what now?
+
+Open Pare 3D and a design in it, then ask again. Claude works on the open design only.
+
+More: [Connect Claude](chapter:ai-with-mcp#connect-claude)
+
+### Can Claude turn a photo into a 3D model?
+
+Yes, as a model built from shapes: add the photo in Claude and say how big the part should be. The result can be edited, but it is not an exact copy. For a detailed mesh of a figure or an animal, make the mesh in another program and drop its STL, OBJ, 3MF or GLB into Pare 3D.
+
+More: [What to ask](chapter:ai-with-mcp#what-to-ask)
 
 ## Memory, speed and history
 
@@ -124,7 +178,7 @@ More: [Saved history](chapter:view-and-workplane#saved-history)
 
 ### What do I do when the browser's storage is full?
 
-Do not close or reload the tab: your newest changes are only there. Keep a copy first with the export as .lyl. Then make room: delete steps in the history view, remove designs you no longer need, or back them up and delete them.
+Do not close or reload the tab: your newest changes are only there. Keep a copy first with the export as .lyl. The red note in the editor has the button {{ui:notice.designNotSavedSaveCopy}} for this: it downloads the design as it is now, without its history, so it works even when the storage is full. Then make room: delete steps in the history view, remove designs you no longer need, or back them up and delete them.
 
 More: [Your designs, your backup](chapter:files-and-saving#your-designs-your-backup)
 
@@ -192,15 +246,35 @@ More: [Checking the print](chapter:printing#checking-the-print)
 
 ### How do I import an SVG the right way?
 
-An SVG comes in as a sketch body, 4 mm high, and its points can be changed in sketch mode. Type the width in millimetres into the import window before importing; without a number it keeps its own size. Outlines that cross themselves cannot become a solid and are left out and counted: join overlapping pieces and close the outlines in the drawing program, then import again. Outlines that do not build into an exact body bring the SVG in as a mesh, and the editor says so: a mesh has no fill settings and no {{ui:nameTag.makeLayers}}.
+An SVG comes in as a sketch body, 4 mm high, and its points can be changed in sketch mode. Type the width in millimetres into the import window before importing; without a number it keeps its own size. An outline that crosses itself comes in with a gap where it covers itself, like the middle of a five-pointed star drawn in one line; a shape that does not build into a solid is left out and counted. Then join the pieces and close the outlines in the drawing program and import again. Outlines that do not build into an exact body bring the SVG in as a mesh, and the editor says so: a mesh has no fill settings and no {{ui:nameTag.makeLayers}}. Convert text to paths in the drawing program first: letters kept as text are not read.
 
 More: [Importing](chapter:files-and-saving#importing)
 
+### How do I get the outline or silhouette of an SVG in several colours?
+
+An SVG in several colours comes in as one body per colour, so its fill cannot be set for all of them at once. Select all its parts and click {{ui:camera.sketchFromOutline}} in the view bar: their joined outline seen from above becomes one new sketch, and {{ui:sketch.finishSketch}} makes it a body. In its properties, {{ui:prop.sketchSilhouette}} leaves the holes out, and {{ui:prop.sketchFill}} {{ui:prop.sketchFill.outside}} turns it into an outer line. The colour parts stay as they are.
+
+More: [Fill and silhouette](chapter:sketches#fill-and-silhouette)
+
+### How do I make a hollow imported model solid?
+
+A model exported with a wall and an empty inside consists of two surfaces: the outer shell and the inner one. They belong together, so {{ui:inspector.separateParts}} does not take them apart. Put a plain shape, such as a box or a sphere, into the model so that it covers the whole empty inside without sticking out of the wall, select both and click {{ui:editor.tool.group}}: the model is then solid.
+
+More: [Grouping](chapter:solids-and-holes#grouping)
+
 ## Fillets and chamfers
+
+### How do I round the corners of a box or plate?
+
+For a new part, take {{ui:shape.roundedBox}} from {{ui:library.section.basic}} instead of the {{ui:shape.box}}. {{ui:prop.cornerFillet}} in its properties, or the dot on the model, sets the radius of the four upright corners, and they stay round when you change the size. {{ui:prop.topBottomFillet}} rounds the top and bottom edges too; leave it at 0 for a flat plate. On a body that already exists, select it, click {{ui:editor.tool.fillet}}, then {{ui:edge.verticalEdges}}, set the size and click {{ui:edge.apply}}.
+
+More: [Chamfering and filleting edges](chapter:edges-and-hollowing#chamfering-and-filleting-edges)
 
 ### Why can a fillet not be applied?
 
 Mostly it is too large for the place: it would run into the neighbouring faces, or the edge bends tighter than the radius. One or two millimetres less often do, and at sharp angles a fillet needs more room than its radius suggests. If the edges cannot be rounded together, take fewer at once; the edge in the way is drawn red. {{ui:edge.findLargest}} searches the size for you.
+
+For outer edges there is also a way round: build a plain shape with the same outline and size, such as a box or a capsule, chamfer or fillet it, lay it exactly over your part, select both and click {{ui:editor.tool.intersect}}. Only what both share remains, so your part gets the same edges. This can only take material away.
 
 More: [Chamfering and filleting edges](chapter:edges-and-hollowing#chamfering-and-filleting-edges)
 
@@ -216,6 +290,12 @@ STL, OBJ and 3MF bring only triangles, and the edge tools work on meshes of up t
 
 More: [Making an imported mesh exact](chapter:files-and-saving#making-an-imported-mesh-exact)
 
+### How do I chamfer or round openings on a body with a surface texture or a dense mesh?
+
+{{ui:inspector.surfaceTexture}} turns a shape into a dense triangle mesh above the 4,000-triangle limit of {{ui:editor.tool.chamfer}} and {{ui:editor.tool.fillet}}, and {{ui:editor.tool.simplify}} down to 4,000 triangles would ruin fine grooves or patterns. Apply the texture last instead: ungroup, click {{ui:inspector.surfaceRemove}} ([[Alt+X]]) to get the plain exact shape back, group it with the holes, run {{ui:editor.tool.chamfer}} or {{ui:editor.tool.fillet}} on the rims, and put {{ui:inspector.surfaceTexture}} back on at the end (leave {{ui:inspector.surfaceInside}} off or use {{ui:inspector.surfaceFacesPick}} so only the outer walls get the pattern). On an imported STL mesh, place a {{ui:shape.cylinder}} as a hole flush with the opening, set its height to the chamfer size, switch {{ui:inspector.keepProportions}} on under {{ui:inspector.taper}}, make {{ui:prop.topWidth}} wider than {{ui:prop.bottomWidth}} by twice the chamfer, and group to cut a 45° bevel straight into the mesh.
+
+More: [A surface texture](chapter:shapes#a-surface-texture) and [Chamfering and filleting edges](chapter:edges-and-hollowing#chamfering-and-filleting-edges)
+
 ## Groups, holes and sizes
 
 ### Why do holes become oval when I stretch a group?
@@ -224,9 +304,29 @@ A group that is resized stretches everything in it, as if it were drawn on rubbe
 
 More: [Resizing a group: keeping holes and small parts](chapter:solids-and-holes#resizing-a-group-keeping-holes-and-small-parts)
 
+### Why does my cylinder stay round when I pull one side?
+
+A cylinder has one diameter, so every handle changes both sides together, whether {{ui:inspector.keepProportions}} is on or off. For an oval, select the cylinder and click {{ui:inspector.makeEllipse}} in its properties: it becomes an {{ui:shape.ellipse}}, the same body, whose length and width you then set one by one. A cylinder with a chamfer, a fillet or a wall, a wrapped, sliced or grouped one, or one already turned into a mesh cannot be changed this way; take the {{ui:shape.ellipse}} from the start for those.
+
+More: [The shape's settings](chapter:shapes#the-shape-s-settings)
+
 ### Why does grouping fail, or why does the result have gaps?
 
 Either a part is not closed, which the message names, or two parts almost meet without really touching. Ungroup, align the parts exactly or change a size or a position a little, and group again. Very dense meshes above the limit for cutting imported meshes are not joined at all.
+
+More: [Grouping](chapter:solids-and-holes#grouping)
+
+### Why did a part disappear when I grouped it?
+
+In a group, the holes cut every solid in it that they touch. A part that belongs inside a hole, a bushing in a bore say, is cut away too if you group everything in one step. Take the group apart again with [[Ctrl]]+[[Shift]]+[[G]], group the body with its holes first, then select that group together with the part and group again. The holes of the first group then only cut what is in it.
+
+More: [Grouping](chapter:solids-and-holes#grouping)
+
+### Why can I not ungroup a group?
+
+The group or bundle is locked, or its shape is locked (the padlock or shield at the top of its settings is lit, and a padlock sits beside the handles). Unlock it with [[Ctrl]]+[[L]] (or [[Ctrl]]+[[Shift]]+[[L]] for the shape lock), or click the padlock or shield in its settings or in the object list; then {{ui:editor.tool.ungroup}} ([[Ctrl]]+[[Shift]]+[[G]]) and {{ui:inspector.separateParts}} work again.
+
+If splitting, scaling or editing a group is refused with a message naming a part inside it, that part has its shape locked (its shield shows when you expand the group in the object list). Select the group and press [[Ctrl]]+[[Shift]]+[[L]] or click its shield to unlock the group and every shape-locked part inside it at once.
 
 More: [Grouping](chapter:solids-and-holes#grouping)
 
@@ -236,6 +336,18 @@ Select the group and press [[E]], or double-click it. The parts then lie separat
 
 More: [Editing a group](chapter:solids-and-holes#editing-a-group)
 
+### Can I link copies so that changing one changes them all?
+
+No, and that is on purpose. What you see is what you have, and changing one part never changes another one behind your back. Pare 3D is not a parametric CAD program and does not want to become one. Links between parts would raise questions in almost every tool (holes in groups, mirroring, rounding just one copy, export), make Pare 3D harder to use, especially for beginners, and would take a great deal of work to build and keep working. To change many copies at once, select them all: a size you type in their settings goes to every one of them, and each stays where it is.
+
+More: [Changing several parts at once](chapter:select-and-arrange#changing-several-parts-at-once)
+
+### Why does a keep-shape zone not work when I resize a part with its handles?
+
+A keep-shape zone only works with the commands that scale or deform a part around it: {{ui:scalePercent.title}} (right-click the part), stretching, and {{ui:inspector.deformKeepingZones}} for a taper, twist or lean. If you drag a handle or type a size, Pare 3D scales the whole part as always and the zone has no effect. Also check that the zone overlaps the part and that {{ui:inspector.keepShapeZone}} is ticked in the zone's properties.
+
+More: [Scaling by percent](chapter:select-and-arrange#scaling-by-percent)
+
 ### How do I get one part back from an earlier state?
 
 Open the history view, move the slider to the state that still had the part, click the part and choose {{ui:historyView.bringBack}}. A copy lands in the current design as it was and where it was, with the time in its name.
@@ -244,9 +356,15 @@ More: [Looking back: the history view](chapter:select-and-arrange#looking-back-t
 
 ### How do I put a hole in the middle of a triangle?
 
-{{ui:editor.tool.align}} centres on the box around a shape. On a triangle, the middle of that box is not the point that is the same distance from all three corners, which is where a shaft or a screw belongs. For a {{ui:shape.polygon}} with three equal sides, centre the hole with {{ui:editor.tool.align}} left to right and front to back, then move it by {{ui:prop.length}} divided by 6 towards the flat side that runs along {{ui:prop.width}}. Do this before you turn the triangle. All three sides are equal when {{ui:prop.length}} is {{ui:prop.width}} times 0.866: with a width of 30 mm that is a length of 25.98 mm, and the hole moves 4.33 mm.
+{{ui:editor.tool.align}} already centres a three-sided {{ui:shape.polygon}} on its natural geometric centre - the point at equal distance from all three corners, where a shaft or a screw belongs. Centre the hole with {{ui:editor.tool.align}} left to right and front to back, and it sits right in the middle with no extra shift needed. All three sides of a {{ui:shape.polygon}} are equal when {{ui:prop.length}} is {{ui:prop.width}} times 0.866: with a width of 30 mm that is a length of 25.98 mm.
 
 More: [Placing and adjusting shapes](chapter:shapes#adding-a-shape)
+
+### Why are my sketch lines thin and dashed, and why does no body come out of them?
+
+{{ui:sketch.construction}} is switched on in the {{ui:sketch.group.draw}} group: new lines are then construction lines, which are drawn thin and dashed and are never part of the body. Switch it off with its button or with [[6]] (while no line is being drawn). A line you have drawn already becomes a normal one when you click it and choose {{ui:sketch.makeSolid}}; for several lines, first pull a frame round them with {{ui:sketch.select}}. Then close the outline and click {{ui:sketch.finishSketch}}.
+
+More: [Construction lines](chapter:sketches#construction-lines)
 
 ### How tall is a body from a sketch, and how do I change that?
 
@@ -254,11 +372,83 @@ There is no separate step for pulling the outline up. {{ui:sketch.extrude}} only
 
 More: [Making a body from it](chapter:sketches#making-a-body-from-it)
 
+### How do I get a border round a name, like an offset in LightBurn?
+
+Select the text and click {{ui:nameTag.makeLayers}} at the top of its settings: the letters stay on top, and under them lie wider layers in colours of their own. Set how far each layer reaches past the letters, take layers away with **–**, tick {{ui:nameTag.noHoles}} for a backing without openings, and add a {{ui:nameTag.keyring}} if you need one. For other bodies, {{ui:editor.tool.offset}} with {{ui:offset.sideways}} ticked grows only the outline and keeps the height.
+
+More: [Layers and name tags](chapter:text#layers-and-name-tags)
+
+### How do I get the same space between my parts?
+
+Select three or more parts, press [[L]] ({{ui:editor.tool.align}}) and click the wider dot with a bar on each side, next to the middle dot of a line. The space between neighbouring edges is then the same everywhere, even if the parts differ in size; the first and the last one stay where they are. If the flat box they stand on is selected too and is longer in that direction than all of them, the gap to its edges is the same as well. To repeat one part at a spacing you type in, use {{ui:editor.tool.array}}.
+
+More: [Equal gaps](chapter:select-and-arrange#equal-gaps)
+
+### How do I make the floor of a hollowed body thicker than its walls?
+
+In the {{ui:editor.tool.hollow}} window switch on {{ui:shell.floorOwn}} and set {{ui:shell.floorThickness}}, for example 4 mm under 2 mm walls. If the body is hollow already, select it and open {{ui:faceTool.title}} in the {{ui:editor.section.mirrorPattern}} group, click the inside of the floor, choose {{ui:faceTool.direction.out}}, leave {{ui:faceTool.inset}} at 0 and set {{ui:faceTool.depth}} to the extra thickness, for example 2 mm for a 4 mm floor under 2 mm walls. Then click {{ui:faceTool.apply}}. The outside size stays as it is.
+
+More: [Pushing a face out or in](chapter:select-and-arrange#pushing-a-face-out-or-in)
+
+### Why are the copies of a circle pattern so far apart?
+
+A circle pattern turns the copies around a centre, and the distance from the part to that centre is the radius. Unless you set a rotation pivot, the centre is the middle of the plate. A part that stands away from the middle therefore gets a wide circle. For a tight ring set {{ui:array.centerX}} and {{ui:array.centerY}} in the pattern to a point beside the part, as far from it as the ring's radius should be, or click a face near that point with {{ui:editor.tool.rotationPivot}} before opening the pattern.
+
+More: [Patterns: row, grid and circle](chapter:select-and-arrange#patterns-row-grid-and-circle)
+
+### How do I choose which half of a split gets the pegs?
+
+With {{ui:split.connectors.plugs}}, {{ui:split.connectors.lip}} and {{ui:split.connectors.dovetail}}, the pegs, lip or tongue always stand on the half behind the cut plane's arrow (the minus half) and the holes, recess or groove go into the half the arrow points to (the plus half). Click {{ui:split.swapSides}} in the {{ui:split.title}} window to turn the plane round by 180° in place — the two halves swap roles without moving the cut. A dovetail swaps them by itself for a cut where the minus half has room for more of its grooves than the plus half, as on a part made thicker on one side of the cut, so every cut keeps its tongues.
+
+More: [Splitting](chapter:solids-and-holes#splitting)
+
+### How do I make a funnel or a hollow cone?
+
+Take the {{ui:shape.loft}} from the shape library (in {{ui:library.section.vessels}}). Set both outlines to {{ui:loft.round}}, give the bottom and the top their own width and length (your two diameters), set the height and a {{ui:prop.loftWall}}, 3 mm say: the body becomes a tube open at both ends. {{ui:prop.loftTopWall}} gives the top a wall of its own, the offset and the tilt of the top lean it sideways, as for a pour snout, and {{ui:prop.loftSegments}} sets how round it is.
+
+More: [Loft](chapter:threads-and-mechanics#loft)
+
+### How do I change a text after I wrapped it around a cylinder?
+
+Wrapping bakes the text into a mesh, so its text settings are gone and it can no longer be edited. Undo the wrapping with {{ui:editor.tool.undo}} ([[Ctrl]]+[[Z]]), change the flat text, and wrap it again with the same diameter; the history view lets you look back further. To be safe, duplicate the flat text before you wrap and hide the copy: then you can always come back to it.
+
+More: [Wrapping around a cylinder](chapter:shapes#wrapping-around-a-cylinder)
+
+### I cannot find a part any more. Where is it?
+
+It is probably lying far beside the plate. Open the object list ({{ui:editor.tool.showOutliner}} or [[Ctrl]]+[[Shift]]+[[O]]), click the part and press [[F]]: the view goes to it, however far away it is. To bring it back to the plate, type 0 for {{ui:prop.positionX}} and {{ui:prop.positionY}} under {{ui:inspector.position}} in its settings. If the eye beside its name is crossed out, the part is only hidden; a click on the eye shows it again.
+
+More: [The object list](chapter:select-and-arrange#the-object-list)
+
+### How do I type a unit or a percentage in a size field?
+
+Any length field accepts a unit after the number (`mm`, `cm`, `m`, `in` or `"`, `ft` or `'`) and converts it to the field's unit — including inch fractions (`1 5/8 in`), several units (`1 ft 2 in`) and sums (`1 in + 3 mm`). In width, length, height and diameter a percentage applies to the current value: `50%` halves it, `110%` adds a tenth, `(40+10)%` works too. A sum with a percent sign like `10+10%` is left unread because it could mean 10.1 or 11 — type `110%` or `10*1.1` instead.
+
+More: [Shapes](chapter:shapes#the-shape-s-settings)
+
+### How do I sink a text flush into another part?
+
+Put the text so that it reaches into the part as deep as you want it inlaid, its top level with the surface. Select the text and the part, click {{ui:editor.tool.cutOut}}, leave {{ui:cutOut.clearance}} at 0 and click {{ui:cutOut.apply}}: the part gets a pocket in the shape of the letters, and the text stays in it, flush, as a body of its own that you can give another colour or print in another filament. A logo or any other solid works the same way.
+
+More: [Cutting one body out of another](chapter:solids-and-holes#cutting-one-body-out-of-another)
+
 ## Printing and export
 
 ### STL, 3MF, OBJ or STEP: which one?
 
 For the printer, 3MF or STL. 3MF keeps every body as a part with its name and colour; STL is one mesh in one colour. OBJ carries colours too. STEP is for other CAD programs: it holds the exact geometry with fillets and chamfers.
+
+More: [Exporting](chapter:files-and-saving#exporting)
+
+### Why is my STL ten times too big or too small?
+
+An STL file carries no unit, only plain numbers. Pare 3D writes them in millimetres. A program that reads them as centimetres shows the model ten times too big. Choose millimetres when you import the file there, or export 3MF, which says its unit. If the 3MF is too big as well, check the unit in Pare 3D: with {{ui:scale.centimeters}} under {{ui:workspace.title}}, 10 means 100 mm. A program that reads the numbers as inches shows the model 25.4 times too big: a part 3.5 inches (88.9 mm) high comes in at about 90 inches. Choose millimetres there too.
+
+More: [Exporting](chapter:files-and-saving#exporting)
+
+### My 3MF opens on one plate in the slicer. How do I get one plate for each piece?
+
+Pare 3D's 3MF carries no plates of its own: Bambu Studio and OrcaSlicer read the plates from a 3MF only together with its project settings, and those would replace your own printer, filament and process profiles, so the export leaves them out. After opening the file press **Arrange** (A) in the slicer: pieces that take up most of the bed go one to a plate. Or choose {{ui:export.platesEach}} under {{ui:export.plates}} in the export: you get a ZIP with one 3MF per plate.
 
 More: [Exporting](chapter:files-and-saving#exporting)
 

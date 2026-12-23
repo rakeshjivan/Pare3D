@@ -1,13 +1,16 @@
 "use client";
 
 import { X } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { GuideHelpLink } from "@/components/GuideHelpLink";
 import { WhatsNewList, WhatsNewNote } from "@/components/WhatsNewCard";
+import { markEscapeHandled } from "@/lib/escapeHandled";
 import { t } from "@/lib/i18n";
-import { LYL_CREATED_WITH_VERSION } from "@/lib/lylProject";
+import { isSaveShortcut } from "@/lib/keyPressed";
+import { LYL_CREATED_WITH_VERSION } from "@/lib/lylConstants";
 import { useLanguage } from "@/lib/useLanguage";
 import { useMovablePanel } from "@/lib/useMovablePanel";
+import { useWhatsNewEntries } from "@/lib/useWhatsNew";
 import { latestWhatsNew, whatsNewBefore } from "@/lib/whatsNew";
 
 /**
@@ -23,30 +26,49 @@ import { latestWhatsNew, whatsNewBefore } from "@/lib/whatsNew";
  */
 export function WhatsNewWindow({ onClose }: { onClose: () => void }) {
   useLanguage();
-  const entries = useMemo(() => latestWhatsNew(LYL_CREATED_WITH_VERSION), []);
+  const { all, status } = useWhatsNewEntries();
+  const entries = useMemo(() => latestWhatsNew(LYL_CREATED_WITH_VERSION, all), [all]);
   const [showEarlier, setShowEarlier] = useState(false);
   const oldestShown = entries[entries.length - 1]?.version;
-  const earlier = useMemo(() => (oldestShown ? whatsNewBefore(oldestShown) : []), [oldestShown]);
+  const earlier = useMemo(() => (oldestShown ? whatsNewBefore(oldestShown, all) : []), [oldestShown, all]);
   const movable = useMovablePanel<HTMLDivElement>("layerling.editor.whatsNewPosition", { floatingStyle: { position: "absolute", margin: 0 } });
   const cardRef = movable.panelRef;
   const title = t("whatsNew.footerLink");
 
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+
   useEffect(() => {
-    cardRef.current?.focus();
-  }, []);
+    const card = cardRef.current;
+    if (!card) return;
+    const previousFocus = document.activeElement instanceof HTMLElement && document.activeElement !== document.body ? document.activeElement : null;
+    card.focus({ preventScroll: true });
+    // Native listener so stopPropagation keeps keys from reaching the editor/viewport on window,
+    // and Escape is marked handled so nothing behind the window also closes or clears selection.
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (isSaveShortcut(event)) return;
+      event.stopPropagation();
+      if (event.key === "Escape" && !event.isComposing) {
+        event.preventDefault();
+        markEscapeHandled(event);
+        onCloseRef.current();
+      }
+    };
+    card.addEventListener("keydown", onKeyDown);
+    return () => {
+      card.removeEventListener("keydown", onKeyDown);
+      const now = document.activeElement;
+      if (previousFocus?.isConnected && (!now || now === document.body || card.contains(now))) {
+        previousFocus.focus({ preventScroll: true });
+      }
+    };
+  }, [cardRef]);
 
   return (
     <div
       className="workspace-modal shortcuts-modal whats-new-window"
       role="dialog"
       aria-label={title}
-      onKeyDown={(event) => {
-        event.stopPropagation();
-        if (event.key === "Escape") {
-          event.preventDefault();
-          onClose();
-        }
-      }}
     >
       <div
         className={`workspace-modal-card shortcuts-modal-card ${movable.moved ? "floating" : ""} ${movable.dragging ? "moving" : ""}`}
@@ -65,6 +87,8 @@ export function WhatsNewWindow({ onClose }: { onClose: () => void }) {
         <div className="workspace-modal-content">
           <div className="workspace-modal-body whats-new-window-body">
             <WhatsNewNote />
+            {status === "loading" ? <p aria-live="polite">{t("whatsNew.loading")}</p> : null}
+            {status === "failed" ? <p aria-live="polite">{t("whatsNew.unavailable")}</p> : null}
             <WhatsNewList entries={entries} />
             {showEarlier && earlier.length > 0 ? (
               <>
@@ -75,7 +99,15 @@ export function WhatsNewWindow({ onClose }: { onClose: () => void }) {
           </div>
           {earlier.length > 0 && !showEarlier ? (
             <div className="workspace-modal-footer whats-new-window-footer">
-              <button className="whats-new-earlier" type="button" onClick={() => setShowEarlier(true)}>
+              <button
+                className="whats-new-earlier"
+                type="button"
+                onClick={() => {
+                  // The button goes, and with it the focus went to the page: Escape no longer closed the window.
+                  cardRef.current?.focus({ preventScroll: true });
+                  setShowEarlier(true);
+                }}
+              >
                 {t("whatsNew.earlier", { count: earlier.length })}
               </button>
             </div>

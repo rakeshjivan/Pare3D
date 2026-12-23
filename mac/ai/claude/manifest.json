@@ -1,0 +1,20 @@
+{
+  "manifest_version": "0.3",
+  "name": "pare-3d",
+  "display_name": "Pare 3D",
+  "version": "__VERSION__",
+  "description": "Design 3D models in Pare 3D by asking Claude.",
+  "long_description": "Claude builds and changes the design that is open in Pare 3D on this computer: shapes, holes, rounded edges, text, lids, threads and more, ready to print. Everything it does shows in Pare 3D at once and can be undone there. Pare 3D must be running.",
+  "author": { "name": "Pare 3D", "url": "https://github.com/rakeshjivan/Pare3D" },
+  "homepage": "https://github.com/rakeshjivan/Pare3D",
+  "license": "AGPL-3.0",
+  "icon": "icon.png",
+  "server": {
+    "type": "node",
+    "entry_point": "server/index.mjs",
+    "mcp_config": { "command": "node", "args": ["${__dirname}/server/index.mjs"], "env": {} }
+  },
+  "tools_generated": true,
+  "keywords": ["cad", "3d", "3d printing"],
+  "compatibility": { "platforms": ["darwin", "win32"] }
+}

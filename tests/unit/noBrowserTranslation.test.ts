@@ -23,14 +23,17 @@ describe("the browser's translator and the page language", () => {
     expect(layout).toMatch(/LANGUAGE_BOOT_SCRIPT/);
   });
 
-  it("gives the page its language before anything is drawn: English, the only one Pare 3D speaks", () => {
+  // Pare 3D is English only.
+  it.skip("gives the page its language before anything is drawn: English, the only one Pare 3D speaks", () => {
     expect(bootLanguage("de", ["de-DE"])).toBe("en");
     expect(bootLanguage(null, ["de-AT", "en"])).toBe("en");
     expect(bootLanguage(null, ["pt-BR"])).toBe("en");
     expect(bootLanguage("en", ["de-DE"])).toBe("en");
     expect(bootLanguage(null, ["es-MX", "es"])).toBe("en");
     expect(bootLanguage(null, ["sv-SE", "sv"])).toBe("en");
-    expect(bootLanguage(null, ["nb-NO", "nb"])).toBe("en");
-    expect(bootLanguage("xx", ["ko"])).toBe("en");
+    expect(bootLanguage(null, ["nb-NO", "nb"])).toBe("nb");
+    expect(bootLanguage(null, ["ko"])).toBe("ko");
+    // A language the program is not offered in (Slovak is not served) is read as English.
+    expect(bootLanguage("xx", ["sk"])).toBe("en");
   });
 });

@@ -40,6 +40,13 @@ export const FACE_TOOL_MAX_DEPTH = 100;
 export const FACE_TOOL_MAX_OFFSET = 100;
 /** How far a pocket reaches out of the face, so the cut leaves no skin over it. */
 export const FACE_TOOL_OVERLAP = 0.2;
+/**
+ * How far a pocket's outline is grown past the face's own edges when no inset is set, in mm. The
+ * pocket's walls then lie a hair beyond the walls of the body, and its openings a hair inside the
+ * holes that reach the face, instead of exactly on them: surfaces that only almost coincide left
+ * paper-thin skins and non-manifold edges behind (a cylinder hole opening in the face, #2486).
+ */
+export const FACE_TOOL_POCKET_BITE = 0.001;
 
 /**
  * How far the new body reaches past the face: a pocket a little out of it, a body going out not at
@@ -89,7 +96,7 @@ export function insetFaceProfile(runtime: ManifoldToplevel, outline: FaceOutline
     const region = keep(new runtime.CrossSection(loops, "EvenOdd"));
     // Miter keeps the inner corners of the face pointed when it shrinks; its outer corners stay pointed with any join.
     const shrink = inset + radius;
-    const shrunk = shrink > 0 ? keep(region.offset(-shrink, "Miter", 2, 48)) : region;
+    const shrunk = shrink !== 0 ? keep(region.offset(-shrink, "Miter", 2, 48)) : region;
     const rounded = radius > 0
       ? keep(keep(keep(shrunk.offset(radius, "Round", 2, 48)).offset(radius, "Round", 2, 48)).offset(-radius, "Round", 2, 48))
       : shrunk;
@@ -108,6 +115,25 @@ export function insetFaceProfile(runtime: ManifoldToplevel, outline: FaceOutline
     ids.forEach((id, index) => segments.push({ id: `face-${loopIndex}-s${index}`, startId: id, endId: ids[(index + 1) % ids.length], kind: "line" }));
   });
   return { points, segments };
+}
+
+/** A face picked in the tool; the part shown on it has the same id. */
+export type FaceToolPick = { id: string; face: PerforableFace };
+
+/** Whether two picks, read from the same triangles of the body, are on one face. */
+export function sameFace(face: Pick<PerforableFace, "triangles">, other: Pick<PerforableFace, "hit">) {
+  return other.hit !== undefined && Boolean(face.triangles?.includes(other.hit));
+}
+
+/** The picked faces after a click on a face: a picked one goes, another one is added. */
+export function toggledFacePick(picked: FaceToolPick[], pick: FaceToolPick): FaceToolPick[] {
+  const left = picked.filter((other) => !sameFace(other.face, pick.face));
+  return left.length < picked.length ? left : [...picked, pick];
+}
+
+/** The faces' shared limit for a pocket: the body behind the face it is thinnest behind, so every face gets the same depth. */
+export function facesThickness(faces: { thickness: number }[]) {
+  return Math.min(...faces.map((face) => face.thickness));
 }
 
 /** The settings as they are built on a face: a pocket goes no deeper than the body behind the face. */

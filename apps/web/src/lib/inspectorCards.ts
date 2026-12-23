@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useState } from "react";
+import { inspectorCardDefaults } from "@/lib/inspectorCardDefaults";
 
 /** One entry in this browser for all the folding cards of the shape settings: which of them stay open (#632). */
 export const INSPECTOR_CARDS_KEY = "layerling.editor.inspectorCards";
@@ -55,7 +56,7 @@ export function surfaceTextureCardStaysOpen(before: string | null, after: string
  * shape and the next visit. `initial` is what a card shows until somebody has opened or closed it.
  */
 export function useInspectorCard(name: string, initial: boolean): [boolean, (next: boolean | ((open: boolean) => boolean)) => void] {
-  const [open, setOpenState] = useState(() => readInspectorCards(browserStorage())[name] ?? initial);
+  const [open, setOpenState] = useState(() => readInspectorCards(browserStorage())[name] ?? inspectorCardDefaults[name] ?? initial);
   const setOpen = useCallback((next: boolean | ((open: boolean) => boolean)) => {
     setOpenState((current) => {
       const value = typeof next === "function" ? next(current) : next;

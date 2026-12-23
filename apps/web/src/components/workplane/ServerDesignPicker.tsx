@@ -1,7 +1,7 @@
 "use client";
 
 import { ArrowUp, FilePlus2, Folder } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { t } from "@/lib/i18n";
 import { fetchServerDesignFile, joinServerFolder, listServerDesigns, parentServerFolder, type ServerDesignFolder } from "@/lib/serverDesigns";
 
@@ -14,6 +14,14 @@ export function ServerDesignPicker({ onInsertFile }: { onInsertFile: (file: File
   const [listing, setListing] = useState<ServerDesignFolder | null>(null);
   const [failed, setFailed] = useState(false);
   const [busy, setBusy] = useState(false);
+  const mountedRef = useRef(true);
+  const busyRef = useRef(false);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   useEffect(() => {
     let current = true;
@@ -22,6 +30,8 @@ export function ServerDesignPicker({ onInsertFile }: { onInsertFile: (file: File
       if (!current) return;
       setListing(result);
       setFailed(result === null);
+    }).catch(() => {
+      if (current) setFailed(true);
     });
     return () => {
       current = false;
@@ -29,11 +39,21 @@ export function ServerDesignPicker({ onInsertFile }: { onInsertFile: (file: File
   }, [path]);
 
   const insert = async (fileName: string) => {
+    if (busyRef.current) return;
+    busyRef.current = true;
     setBusy(true);
-    const file = await fetchServerDesignFile(path, fileName);
-    if (file) await onInsertFile(file);
-    else setFailed(true);
-    setBusy(false);
+    // Whatever goes wrong on the way, the designs can be clicked again.
+    try {
+      const file = await fetchServerDesignFile(path, fileName);
+      if (!mountedRef.current) return;
+      if (file) await onInsertFile(file);
+      else setFailed(true);
+    } catch {
+      if (mountedRef.current) setFailed(true);
+    } finally {
+      busyRef.current = false;
+      if (mountedRef.current) setBusy(false);
+    }
   };
 
   return (

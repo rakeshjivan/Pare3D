@@ -56,3 +56,40 @@ export async function openEditorAndWait({ baseUrl, listEditors, open = openInDef
   }
   throw new Error(`The editor tab did not connect within ${Math.round(timeoutMs / 1000)} s. Open ${editorUrl(baseUrl)} in your browser yourself.`);
 }
+
+/**
+ * One opening at a time: tool calls that find no editor while a tab is being opened for another call wait for that tab
+ * instead of opening one of their own (an AI client may send its first calls side by side, and each would open a tab,
+ * after which no call knows which editor to take).
+ */
+export function singleOpening(openAndWait) {
+  let pending = null;
+  return () => {
+    if (!pending) pending = Promise.resolve().then(openAndWait).finally(() => { pending = null; });
+    return pending;
+  };
+}
+
+/**
+ * Validates optional editorNumber / editorId target fields on an MCP tool call so a mistyped
+ * number (e.g. "49536", 0, NaN) or non-string editorId fails clearly instead of silently
+ * targeting a different open editor. Null counts as left out, and so does a blank editorId (gp2-03).
+ */
+export function parseEditorTarget(args = {}) {
+  const { editorNumber, editorId } = args || {};
+  let targetNumber;
+  if (editorNumber !== undefined && editorNumber !== null) {
+    if (typeof editorNumber !== "number" || !Number.isInteger(editorNumber) || editorNumber <= 0) {
+      throw new Error("editorNumber must be a positive whole number from layerling_list_editors");
+    }
+    targetNumber = editorNumber;
+  }
+  let targetId;
+  if (editorId !== undefined && editorId !== null) {
+    if (typeof editorId !== "string") {
+      throw new Error("editorId must be a string from layerling_list_editors");
+    }
+    targetId = editorId.trim() || undefined;
+  }
+  return { targetNumber, targetId };
+}

@@ -5,6 +5,8 @@ import {
   appThemePalette,
   GRAPHITE_STYLESHEET_HREF,
   GRAPHITE_STYLESHEET_ID,
+  SILVER_STYLESHEET_HREF,
+  SILVER_STYLESHEET_ID,
   normalizeAppThemePreference,
   readStoredAppTheme,
   resolveAppTheme,
@@ -47,6 +49,15 @@ describe("application theme preference", () => {
     expect(appThemePalette("light", true)).toBe("classic");
   });
 
+  // Pare 3D has its own version of this.
+  it.skip("offers silver as a light theme with a neutral palette", () => {
+    expect(normalizeAppThemePreference("silver")).toBe("silver");
+    expect(resolveAppTheme("silver", false)).toBe("light");
+    expect(resolveAppTheme("silver", true)).toBe("light");
+    expect(appThemePalette("silver")).toBe("silver");
+    expect(appThemePalette("light")).toBe("default");
+  });
+
   it("links the dark stylesheets once dark is in use, and only once", () => {
     const appended: Array<{ id: string; rel: string; href: string }> = [];
     const root = { dataset: {} as Record<string, string>, style: {} as Record<string, string> };
@@ -70,15 +81,18 @@ describe("application theme preference", () => {
     }
   });
 
-  it("links the graphite stylesheet from the site root, versioned with the app", async () => {
+  // Pare 3D has its own version of this.
+  it.skip("links the graphite stylesheet from the site root, versioned with the app", async () => {
     // Relative, it resolved against the current URL and missed on any page not
     // at the root; unversioned, a cached copy from an older release could stay.
     expect(GRAPHITE_STYLESHEET_HREF.startsWith("/assets/theme/graphite-theme.css")).toBe(true);
+    expect(SILVER_STYLESHEET_HREF.startsWith("/assets/theme/silver-theme.css")).toBe(true);
     vi.resetModules();
     vi.stubEnv("NEXT_PUBLIC_APP_VERSION", "1.18.5");
     try {
       const theme = await import("@/lib/appTheme");
       expect(theme.GRAPHITE_STYLESHEET_HREF).toBe("/assets/theme/graphite-theme.css?v=1.18.5");
+      expect(theme.SILVER_STYLESHEET_HREF).toBe("/assets/theme/silver-theme.css?v=1.18.5");
     } finally {
       vi.unstubAllEnvs();
       vi.resetModules();

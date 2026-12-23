@@ -16,7 +16,7 @@ describe("browser version under a folder (build 113)", () => {
   });
 
   it("stores and serves the program's files under the folder", () => {
-    const source = serviceWorkerSource("v1", ["/", "/manifold.wasm"], "/Pare3D");
+    const source = serviceWorkerSource("v1", ["/", "/manifold.wasm"], {}, "/Pare3D");
     expect(source).toContain('const BASE = "/Pare3D";');
     const plain = serviceWorkerSource("v1", ["/", "/manifold.wasm"]);
     expect(plain).toContain('const BASE = "";');

@@ -185,22 +185,49 @@ function softValues(entry, level) {
   let total = 0
   for (let k = -reach; k <= reach; k++) total += kernel[k + reach] = Math.exp(-(k * k) / (2 * sigma * sigma))
   for (let k = 0; k < kernel.length; k++) kernel[k] /= total
-  const wrap = (i) => ((i % n) + n) % n
-  const across = new Float32Array(n * n)
-  for (let y = 0; y < n; y++) {
-    for (let x = 0; x < n; x++) {
-      let sum = 0
-      for (let k = -reach; k <= reach; k++) sum += kernel[k + reach] * raw[y * n + wrap(x + k)]
-      across[y * n + x] = sum
+  // One row or column of the tile at a time, laid out with `reach` points more at both ends (the tile repeats): the sums
+  // then read straight along it, without wrapping an index per point. Every sum adds the same products in the same
+  // order as one written point by point (from -reach to reach), so the numbers are the same to the last bit; four
+  // neighbouring sums run side by side only because each of them has to wait for its own last addition.
+  const taps = kernel.length
+  const from = new Int32Array(n + 2 * reach)
+  for (let j = 0; j < from.length; j++) from[j] = (((j - reach) % n) + n) % n
+  const line = new Float64Array(n + 2 * reach)
+  const sums = new Float64Array(n)
+  const soften = () => {
+    let x = 0
+    for (; x + 4 <= n; x += 4) {
+      let a = 0, b = 0, c = 0, d = 0
+      for (let k = 0; k < taps; k++) {
+        const w = kernel[k], j = x + k
+        a += w * line[j]
+        b += w * line[j + 1]
+        c += w * line[j + 2]
+        d += w * line[j + 3]
+      }
+      sums[x] = a
+      sums[x + 1] = b
+      sums[x + 2] = c
+      sums[x + 3] = d
+    }
+    for (; x < n; x++) {
+      let a = 0
+      for (let k = 0; k < taps; k++) a += kernel[k] * line[x + k]
+      sums[x] = a
     }
   }
-  out = new Float32Array(n * n)
+  const across = new Float32Array(n * n)
   for (let y = 0; y < n; y++) {
-    for (let x = 0; x < n; x++) {
-      let sum = 0
-      for (let k = -reach; k <= reach; k++) sum += kernel[k + reach] * across[wrap(y + k) * n + x]
-      out[y * n + x] = sum
-    }
+    const row = y * n
+    for (let j = 0; j < line.length; j++) line[j] = raw[row + from[j]]
+    soften()
+    for (let x = 0; x < n; x++) across[row + x] = sums[x]
+  }
+  out = new Float32Array(n * n)
+  for (let x = 0; x < n; x++) {
+    for (let j = 0; j < line.length; j++) line[j] = across[from[j] * n + x]
+    soften()
+    for (let y = 0; y < n; y++) out[y * n + x] = sums[y]
   }
   levels[level] = out
   return out
@@ -579,8 +606,9 @@ const rasterCache = new Map()
 
 /**
  * Leaf heights on a raster over cells `around` by the range v0..v1, about 0.45 mm apart at the widest place (`cellMm` a
- * cell's width there) and at most about 500,000 points; read between its points. Round the vase it
- * repeats, so the seam closes as before.
+ * cell's width there) and at most about 500,000 points, or 24 to a cell where that is more; read between its points.
+ * Round the vase it repeats, so the seam closes as before. A point is worked out when it is first read: a narrow neck
+ * holds many small rows of cells, millions of points of which the build reads a few.
  */
 function leafRaster(p, around, v0, v1, cellMm, fixedFor = null, shapeKey = '') {
   const key = JSON.stringify([shapeKey, p.leafFixed, p.effect, p.leafShape, p.leafSize, p.leafOverlap, p.leafLayout, p.leafTilt, p.leafCurve, p.leafVeins, p.leafAspect, p.leafPoints, p.patternTwist, p.patternCount, around, Math.round(v0 * 1e4), Math.round(v1 * 1e4), Math.round(cellMm * 100)])
@@ -591,10 +619,14 @@ function leafRaster(p, around, v0, v1, cellMm, fixedFor = null, shapeKey = '') {
   while (per > 24 && around * per * (span * per + 2) > 500000) per = Math.floor(per * 0.9)
   const columns = around * per
   const rows = Math.max(2, Math.ceil(span * per) + 2)
-  const values = new Float32Array(columns * rows)
-  for (let j = 0; j < rows; j++) {
-    const cv = v0 + (j - 1) / per
-    for (let i = 0; i < columns; i++) values[j * columns + i] = patternHeight(p, i / per, cv, around, fixedFor ? fixedFor(i / columns, cv) : null)
+  const values = new Float32Array(columns * rows).fill(NaN)
+  const valueAt = (i, j) => {
+    const k = j * columns + i
+    if (Number.isNaN(values[k])) {
+      const cv = v0 + (j - 1) / per
+      values[k] = patternHeight(p, i / per, cv, around, fixedFor ? fixedFor(i / columns, cv) : null)
+    }
+    return values[k]
   }
   const at = (cu, cv) => {
     const x = cu * per
@@ -604,8 +636,8 @@ function leafRaster(p, around, v0, v1, cellMm, fixedFor = null, shapeKey = '') {
     const fx = x - x0, fy = y - y0
     const xa = ((x0 % columns) + columns) % columns, xb = (xa + 1) % columns
     const y1 = Math.min(rows - 1, y0 + 1)
-    const a = values[y0 * columns + xa], b = values[y0 * columns + xb]
-    const c = values[y1 * columns + xa], d = values[y1 * columns + xb]
+    const a = valueAt(xa, y0), b = valueAt(xb, y0)
+    const c = valueAt(xa, y1), d = valueAt(xb, y1)
     return (a + (b - a) * fx) * (1 - fy) + (c + (d - c) * fx) * fy
   }
   rasterCache.set(key, at)

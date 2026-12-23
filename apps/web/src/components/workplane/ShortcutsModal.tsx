@@ -2,13 +2,16 @@
 
 import { Plus, Printer, Search, X } from "lucide-react";
 import { Fragment, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
+import { useModalDialog } from "@/lib/useModalDialog";
+import { markEscapeHandled } from "@/lib/escapeHandled";
+import { isSaveShortcut } from "@/lib/keyPressed";
 import { createPortal } from "react-dom";
 import { useMovablePanel } from "@/lib/useMovablePanel";
 import { t, type MessageKey } from "@/lib/i18n";
 import { useLanguage } from "@/lib/useLanguage";
 import { GuideHelpLink } from "@/components/GuideHelpLink";
 import { appleKeyboard, comboLabel, keyLabel } from "@/lib/keyNames";
-import { searchCommands } from "@/lib/commandSearch";
+import { foldTyped, searchCommands } from "@/lib/commandSearch";
 import {
   comboFromKeyPress,
   customShortcutCommands,
@@ -48,7 +51,9 @@ const SHORTCUT_GROUPS: ShortcutGroup[] = [
       { combos: ["Delete", "Backspace"], label: "shortcuts.deleteFaces" },
       { combos: ["Ctrl+A"], label: "shortcuts.selectAll" },
       { combos: ["Shift+Click"], label: "shortcuts.addToSelection" },
+      { combos: ["Alt"], label: "shortcuts.frameReverse" },
       { combos: ["RightClick"], label: "shortcuts.contextMenu" },
+      { combos: ["RightClick"], label: "shortcuts.favoriteMenu" },
     ],
   },
   {
@@ -60,6 +65,9 @@ const SHORTCUT_GROUPS: ShortcutGroup[] = [
       { combos: ["Ctrl+V"], label: "shortcuts.paste" },
       { combos: ["Ctrl+Shift+V"], label: "shortcuts.pasteHere" },
       { combos: ["Ctrl+D"], label: "shortcuts.duplicate" },
+      { combos: ["Alt+C"], label: "shortcuts.copyTexture" },
+      { combos: ["Alt+V"], label: "shortcuts.pasteTexture" },
+      { combos: ["Alt+X"], label: "shortcuts.removeTexture" },
     ],
   },
   {
@@ -68,7 +76,7 @@ const SHORTCUT_GROUPS: ShortcutGroup[] = [
     shortcuts: [
       { combos: ["Ctrl+Z"], label: "shortcuts.undo" },
       { combos: ["Ctrl+Shift+Z", "Ctrl+Y"], label: "shortcuts.redo" },
-      { combos: ["← / →", "Wheel"], label: "shortcuts.historyView" },
+      { combos: ["← / → / ↑ / ↓", "Wheel"], label: "shortcuts.historyView" },
       { combos: ["PgUp / PgDn"], label: "shortcuts.historyViewPage" },
       { combos: ["Home / End"], label: "shortcuts.historyViewEnds" },
       { combos: ["E"], label: "shortcuts.historyViewOpenGroup" },
@@ -114,11 +122,13 @@ const SHORTCUT_GROUPS: ShortcutGroup[] = [
       { combos: ["Shift+B"], label: "shortcuts.chamfer" },
       { combos: ["L"], label: "shortcuts.align" },
       { combos: ["Alt+Click"], label: "shortcuts.alignSize" },
+      { combos: ["Ctrl+Click"], label: "shortcuts.alignMiddle" },
       { combos: ["Alt+Click"], label: "shortcuts.alignSpread" },
       { combos: ["D"], label: "shortcuts.dropToWorkplane" },
       { combos: ["Alt+D"], label: "shortcuts.dropTogether" },
       { combos: ["Shift+D"], label: "shortcuts.dropTopToWorkplane" },
       { combos: ["C"], label: "shortcuts.carryOntoFace" },
+      { combos: ["Shift", "Alt"], label: "shortcuts.cruiseModifiers" },
       { combos: ["N"], label: "shortcuts.note" },
       { combos: ["R"], label: "shortcuts.ruler" },
     ],
@@ -134,11 +144,14 @@ const SHORTCUT_GROUPS: ShortcutGroup[] = [
       { combos: ["Ctrl+↑ / ↓"], label: "shortcuts.raise" },
       { combos: ["R"], label: "shortcuts.rotate" },
       { combos: ["Shift+R"], label: "shortcuts.rotateFine" },
+      { combos: ["Shift"], label: "shortcuts.rotateRingSteps" },
       { combos: ["Shift"], label: "shortcuts.axisLockDrag" },
+      { combos: ["X", "Y"], label: "shortcuts.axisKeysDrag" },
       { combos: ["Alt+Drag"], label: "shortcuts.duplicateDrag" },
       { combos: ["Alt"], label: "shortcuts.pauseObjectSnap" },
       { combos: ["Alt+Enter"], label: "shortcuts.sizeAroundCenter" },
       { combos: ["Shift+Enter"], label: "shortcuts.sizeProportional" },
+      { combos: ["Shift", "Alt"], label: "shortcuts.resizeHandle" },
     ],
   },
   {
@@ -147,10 +160,12 @@ const SHORTCUT_GROUPS: ShortcutGroup[] = [
     shortcuts: [
       { combos: ["1 – 6"], label: "shortcuts.views" },
       { combos: ["Shift+1 – 6"], label: "shortcuts.viewsFocus" },
+      { combos: ["Esc"], label: "shortcuts.viewUnlock" },
       { combos: ["7 / 8 / 9 / 0"], label: "shortcuts.savedViews" },
       { combos: ["Shift+7 / 8 / 9 / 0"], label: "shortcuts.saveView" },
       { combos: ["← / → / ↑ / ↓"], label: "shortcuts.orbit" },
       { combos: ["Shift+← / → / ↑ / ↓"], label: "shortcuts.orbitCoarse" },
+      { combos: ["Alt+← / → / ↑ / ↓"], label: "shortcuts.orbitFine" },
       { combos: ["Ctrl+← / → / ↑ / ↓"], label: "shortcuts.pan" },
       { combos: ["Ctrl+Shift+← / → / ↑ / ↓"], label: "shortcuts.panCoarse" },
       { combos: ["Home"], label: "shortcuts.resetView" },
@@ -170,6 +185,7 @@ const SHORTCUT_GROUPS: ShortcutGroup[] = [
       { combos: ["Shift"], label: "shortcuts.reverseWorkplane" },
       { combos: ["Shift+Click", "Ctrl+Click"], label: "shortcuts.tapeDelete" },
       { combos: ["Alt+Click"], label: "shortcuts.tapeWholeEdges" },
+      { combos: ["X", "Y", "Z"], label: "shortcuts.axisKeysTape" },
       { combos: ["Esc"], label: "shortcuts.leaveMode" },
     ],
   },
@@ -180,6 +196,9 @@ const SHORTCUT_GROUPS: ShortcutGroup[] = [
       { combos: ["Ctrl+K"], label: "shortcuts.commandSearch" },
       { combos: ["Shift+F1"], label: "shortcuts.interactiveHelp" },
       { combos: ["Ctrl+Shift+F"], label: "shortcuts.focusMode" },
+      { combos: ["Ctrl+Alt+P"], label: "shortcuts.viewPreview" },
+      { combos: ["Ctrl+Alt+F"], label: "shortcuts.viewPresentation" },
+      { combos: ["T"], label: "shortcuts.turntable" },
     ],
   },
   {
@@ -189,6 +208,8 @@ const SHORTCUT_GROUPS: ShortcutGroup[] = [
       { combos: ["Ctrl+K"], label: "shortcuts.commandSearch" },
       { combos: ["Shift+F1"], label: "shortcuts.interactiveHelp" },
       { combos: ["Ctrl+Shift+F"], label: "shortcuts.focusMode" },
+      { combos: ["Ctrl+Alt+P"], label: "shortcuts.viewPreview" },
+      { combos: ["Ctrl+Alt+F"], label: "shortcuts.viewPresentation" },
       { combos: ["Esc"], label: "shortcuts.sketchEscape" },
       { combos: ["Delete", "Backspace"], label: "shortcuts.sketchDelete" },
       { combos: ["Ctrl+C"], label: "shortcuts.copy" },
@@ -215,11 +236,19 @@ const SHORTCUT_GROUPS: ShortcutGroup[] = [
       { combos: ["Alt+Enter"], label: "shortcuts.sketchDimensionSymmetric" },
       { combos: ["← / → / ↑ / ↓", "Shift+← / → / ↑ / ↓", "Alt+← / → / ↑ / ↓"], label: "shortcuts.sketchNudge" },
       { combos: ["← / → / ↑ / ↓", "Shift+← / → / ↑ / ↓", "Alt+← / → / ↑ / ↓"], label: "shortcuts.sketchHandleNudge" },
+      { combos: ["← / → / ↑ / ↓", "Shift+← / → / ↑ / ↓", "Alt+← / → / ↑ / ↓", "Enter"], label: "shortcuts.sketchDrawCursor" },
+      { combos: ["Shift+Click", "Shift+Drag"], label: "shortcuts.sketchShiftSelect" },
+      { combos: ["Shift", "Alt"], label: "shortcuts.sketchResizeHandle" },
       { combos: ["1", "2", "3", "4", "5"], label: "shortcuts.sketchTools" },
-      { combos: ["1", "2", "3"], label: "shortcuts.sketchEditKeys" },
+      { combos: ["6", "7", "8"], label: "shortcuts.sketchSwitches" },
+      { combos: ["1", "2", "3", "8"], label: "shortcuts.sketchEditKeys" },
+      { combos: ["Alt+Click", "Alt+Drag"], label: "shortcuts.sketchAltPointHandle" },
+      { combos: ["Alt+Drag"], label: "shortcuts.duplicateDrag" },
+      { combos: ["Alt+Drag"], label: "shortcuts.sketchAltBendLine" },
       { combos: ["Enter", "Esc"], label: "shortcuts.sketchTraceKeys" },
       { combos: ["Shift"], label: "shortcuts.sketchAngleSnap" },
       { combos: ["Shift"], label: "shortcuts.sketchAxisLock" },
+      { combos: ["X", "Y"], label: "shortcuts.sketchAxisKeys" },
       { combos: ["Alt"], label: "shortcuts.sketchGridOnly" },
       { combos: ["0-9", "<", "Tab", "Enter"], label: "shortcuts.sketchTypedLine" },
     ],
@@ -230,14 +259,25 @@ const SHORTCUT_GROUPS: ShortcutGroup[] = [
     shortcuts: [
       { combos: ["Enter"], label: "shortcuts.edgeApply" },
       { combos: ["Esc"], label: "shortcuts.edgeCancel" },
+      { combos: ["Shift+Click"], label: "shortcuts.edgeSingle" },
+      { combos: ["Shift+Click", "Ctrl+Click"], label: "shortcuts.edgeFaceAdd" },
     ],
   },
   {
     title: "editor.tool.split",
     mode: "geometry",
     shortcuts: [
+      { combos: ["← / → / ↑ / ↓", "Shift+← / → / ↑ / ↓", "Alt+← / → / ↑ / ↓"], label: "shortcuts.splitMovePlane" },
+      { combos: ["T"], label: "split.seeThrough" },
       { combos: ["Enter"], label: "shortcuts.splitApply" },
       { combos: ["Esc"], label: "shortcuts.splitCancel" },
+    ],
+  },
+  {
+    title: "camera.sectionView",
+    mode: "geometry",
+    shortcuts: [
+      { combos: ["[ / ]", "Shift+[ / ]", "{ / }", "Alt+Wheel"], label: "shortcuts.sectionDepth" },
     ],
   },
   {
@@ -250,6 +290,28 @@ const SHORTCUT_GROUPS: ShortcutGroup[] = [
       { combos: ["Esc"], label: "shortcuts.paintLassoCancel" },
     ],
   },
+  {
+    // The keys of the layer view in the print analysis; they go to the view while the focus is in it.
+    title: "layerCheck.title",
+    mode: "geometry",
+    shortcuts: [
+      { combos: ["↑ / ↓", "← / →"], label: "shortcuts.layerStep" },
+      { combos: ["PgUp / PgDn"], label: "shortcuts.layerPage" },
+      { combos: ["Home / End"], label: "shortcuts.layerEnds" },
+      { combos: ["Space"], label: "shortcuts.layerPlay" },
+      { combos: ["N", "Shift+N"], label: "shortcuts.layerFinding" },
+    ],
+  },
+  {
+    // The window that sets dimensions of your own on the drawing.
+    title: "drawingDimensions.title",
+    mode: "geometry",
+    shortcuts: [
+      { combos: ["Ctrl+Z"], label: "shortcuts.drawingUndo" },
+      { combos: ["Delete", "Backspace"], label: "shortcuts.drawingDelete" },
+      { combos: ["Esc"], label: "shortcuts.drawingEscape" },
+    ],
+  },
 ];
 
 /** Splits a combo into its keys - and leaves the "+" of the zoom key alone. */
@@ -260,7 +322,7 @@ function comboKeys(combo: string) {
 
 /** Lower case and without accents, so "ecran" finds "écran" and "ctrl" finds "Ctrl". */
 function searchText(text: string) {
-  return text.normalize("NFD").replace(/\p{M}/gu, "").toLocaleLowerCase();
+  return foldTyped(text.normalize("NFD").replace(/\p{M}/gu, "").toLocaleLowerCase());
 }
 
 /** Chinese and Japanese write words without spaces, so there a single character is a whole word. */
@@ -344,7 +406,7 @@ function useCustomShortcuts(): CustomShortcuts {
 }
 
 /** Every line of the list in both modes: a key of your own must not take a key the editor already uses anywhere. */
-const LISTED_SHORTCUTS = SHORTCUT_GROUPS.flatMap((group) => group.shortcuts.map((shortcut) => ({ combos: shortcut.combos, label: shortcut.label })));
+export const LISTED_SHORTCUTS = SHORTCUT_GROUPS.flatMap((group) => group.shortcuts.map((shortcut) => ({ combos: shortcut.combos, label: shortcut.label })));
 
 function refusalText(refusal: KeyRefusal, combo: string) {
   if (refusal.reason === "unusable") return t("customKeys.unusable", { key: comboLabel(combo) });
@@ -384,10 +446,15 @@ function CustomKeysSection({ query }: { query: string }) {
   const addRef = useRef<HTMLButtonElement>(null);
   const sectionRef = useRef<HTMLElement>(null);
   const previousStepRef = useRef(step.kind);
+  // Set when the key wait ended because the focus went elsewhere in the window: the focus stays where it went then.
+  const leftRecordRef = useRef(false);
+  // Whether the wait for a key goes on; a key set, Esc or Cancel end it before the field goes, so its blur is not a leave.
+  const waitingRef = useRef(false);
   const recordingNow = step.kind === "record";
 
   useEffect(() => {
     setCustomShortcutRecording(recordingNow);
+    waitingRef.current = recordingNow;
     if (recordingNow) recordRef.current?.focus();
     return () => setCustomShortcutRecording(false);
   }, [recordingNow]);
@@ -395,7 +462,8 @@ function CustomKeysSection({ query }: { query: string }) {
     if (step.kind === "find") findRef.current?.focus();
     // Back from finding or pressing a key, the focus stays in the window (on "Add a key"), so Esc still closes it
     // and the editor behind it gets no key.
-    else if (step.kind === "idle" && previousStepRef.current !== "idle") (addRef.current ?? sectionRef.current)?.focus();
+    else if (step.kind === "idle" && previousStepRef.current !== "idle" && !leftRecordRef.current) (addRef.current ?? sectionRef.current)?.focus();
+    leftRecordRef.current = false;
     previousStepRef.current = step.kind;
   }, [step.kind]);
   useEffect(() => {
@@ -404,9 +472,24 @@ function CustomKeysSection({ query }: { query: string }) {
     return () => window.clearTimeout(timer);
   }, [confirmReset]);
 
+  const pendingFocusAfterRemoveRef = useRef<number | "add" | null>(null);
   const found = useMemo(() => searchCommands(commands, find).slice(0, 8), [commands, find]);
-  const terms = query.trim().toLocaleLowerCase().split(/\s+/).filter(Boolean);
-  const rows = customRows(shortcuts, commands).filter((row) => terms.every((term) => `${row.label} ${row.combo} ${comboLabel(row.combo, apple)}`.toLocaleLowerCase().includes(term)));
+  const terms = foldTyped(query.trim().toLocaleLowerCase()).split(/\s+/).filter(Boolean);
+  const rows = customRows(shortcuts, commands).filter((row) => terms.every((term) => foldTyped(`${row.label} ${row.combo} ${comboLabel(row.combo, apple)}`.toLocaleLowerCase()).includes(term)));
+  useEffect(() => {
+    const target = pendingFocusAfterRemoveRef.current;
+    if (target === null) return;
+    pendingFocusAfterRemoveRef.current = null;
+    const now = document.activeElement;
+    if (now && now !== document.body && sectionRef.current?.contains(now)) return;
+    if (typeof target === "number") {
+      const buttons = sectionRef.current?.querySelectorAll<HTMLButtonElement>(".shortcuts-custom-remove");
+      const fallback = buttons && buttons.length > 0 ? buttons[Math.min(target, buttons.length - 1)] : null;
+      (fallback ?? addRef.current ?? sectionRef.current)?.focus({ preventScroll: true });
+    } else {
+      (addRef.current ?? sectionRef.current)?.focus({ preventScroll: true });
+    }
+  }, [rows.length, shortcuts]);
   // A search in the window that finds none of your keys leaves this part out, as it does with the other groups.
   if (terms.length > 0 && rows.length === 0) return null;
 
@@ -415,6 +498,7 @@ function CustomKeysSection({ query }: { query: string }) {
     event.stopPropagation();
     event.preventDefault();
     if (event.key === "Escape") {
+      waitingRef.current = false;
       setStep({ kind: "idle" });
       setMessage(null);
       return;
@@ -427,11 +511,14 @@ function CustomKeysSection({ query }: { query: string }) {
       return;
     }
     writeCustomShortcuts({ ...shortcuts, [command.id]: { combo, label: command.label } });
+    waitingRef.current = false;
     setStep({ kind: "idle" });
     setMessage({ text: t("customKeys.saved", { key: comboLabel(combo), command: command.label }), error: false });
   };
 
   const remove = (id: string, label: string) => {
+    const index = rows.findIndex((row) => row.id === id);
+    pendingFocusAfterRemoveRef.current = index >= 0 ? index : "add";
     const next = { ...shortcuts };
     delete next[id];
     writeCustomShortcuts(next);
@@ -488,12 +575,23 @@ function CustomKeysSection({ query }: { query: string }) {
           role="textbox"
           aria-label={t("customKeys.press", { command: step.command.label })}
           onKeyDown={(event) => record(event, step.command)}
+          // A click elsewhere in the window or into its search ends the wait for a key, as Cancel does: the keys went
+          // there, the wait no longer heard them but still said it waited, and Esc closed the whole window
+          // (Antigravity, round 28). Cancel itself and another program in front leave it waiting.
+          onBlur={(event) => {
+            if (!waitingRef.current || event.currentTarget.contains(event.relatedTarget as Node | null) || !document.hasFocus()) return;
+            waitingRef.current = false;
+            leftRecordRef.current = true;
+            setStep({ kind: "idle" });
+            setMessage(null);
+          }}
         >
           <span>{t("customKeys.press", { command: step.command.label })}</span>
           <button
             type="button"
             className="shortcuts-custom-cancel"
             onClick={() => {
+              waitingRef.current = false;
               setStep({ kind: "idle" });
               setMessage(null);
             }}
@@ -502,7 +600,19 @@ function CustomKeysSection({ query }: { query: string }) {
           </button>
         </div>
       ) : step.kind === "find" ? (
-        <div className="shortcuts-custom-find">
+        <div
+          className="shortcuts-custom-find"
+          onKeyDown={(event) => {
+            if (event.nativeEvent.isComposing) return;
+            if (event.key === "Escape") {
+              event.stopPropagation();
+              event.nativeEvent.stopPropagation();
+              event.preventDefault();
+              markEscapeHandled(event.nativeEvent);
+              setStep({ kind: "idle" });
+            }
+          }}
+        >
           <div className="shortcuts-search-box">
             <Search size={15} className="shortcuts-search-icon" aria-hidden="true" />
             <input
@@ -514,11 +624,8 @@ function CustomKeysSection({ query }: { query: string }) {
               aria-label={t("customKeys.find")}
               onChange={(event) => setFind(event.target.value)}
               onKeyDown={(event) => {
-                if (event.key === "Escape") {
-                  event.stopPropagation();
-                  event.preventDefault();
-                  setStep({ kind: "idle" });
-                } else if (event.key === "Enter" && found[0]) {
+                if (event.nativeEvent.isComposing) return;
+                if (event.key === "Enter" && found[0]) {
                   event.preventDefault();
                   setStep({ kind: "record", command: { id: found[0].id, label: found[0].label } });
                 }
@@ -582,6 +689,7 @@ function CustomKeysSection({ query }: { query: string }) {
                   return;
                 }
                 setConfirmReset(false);
+                pendingFocusAfterRemoveRef.current = "add";
                 writeCustomShortcuts({});
                 setMessage({ text: t("customKeys.removedAll"), error: false });
               }}
@@ -601,10 +709,13 @@ function CustomKeysSection({ query }: { query: string }) {
 }
 
 /** Your keys on the printed sheet, as a group of their own. */
-function CustomKeysPrint() {
+function CustomKeysPrint({ query }: { query: string }) {
   const apple = appleKeyboard();
   const shortcuts = useCustomShortcuts();
-  const rows = customRows(shortcuts, customShortcutCommands<PaletteCommand>());
+  const terms = foldTyped(query.trim().toLocaleLowerCase()).split(/\s+/).filter(Boolean);
+  const rows = customRows(shortcuts, customShortcutCommands<PaletteCommand>()).filter((row) =>
+    terms.every((term) => foldTyped(`${row.label} ${row.combo} ${comboLabel(row.combo, apple)}`.toLocaleLowerCase()).includes(term)),
+  );
   if (rows.length === 0) return null;
   return (
     <div className="shortcuts-groups">
@@ -663,6 +774,8 @@ export function ShortcutsModal({ sketchMode, onClose }: { sketchMode: boolean; o
   // Moved by its title bar like every panel, and remembered where it stood.
   const movable = useMovablePanel<HTMLDivElement>("layerling.editor.shortcutsPosition", { floatingStyle: { position: "absolute", margin: 0 } });
   const cardRef = movable.panelRef;
+  const dialogRef = useRef<HTMLDivElement>(null);
+  useModalDialog(dialogRef, { onEscape: onClose, ownEscapeInside: true });
 
   // Ready to type into the search - except on a touch screen, where focusing it would pop up the keyboard.
   useEffect(() => {
@@ -672,6 +785,7 @@ export function ShortcutsModal({ sketchMode, onClose }: { sketchMode: boolean; o
 
   return (
     <div
+      ref={dialogRef}
       className="workspace-modal shortcuts-modal"
       data-compact={modeGroups.length <= 2 ? "true" : undefined}
       role="dialog"
@@ -681,9 +795,13 @@ export function ShortcutsModal({ sketchMode, onClose }: { sketchMode: boolean; o
       // this dialog is open every key it sees stops here, so reading about a
       // shortcut never triggers it.
       onKeyDown={(event) => {
+        // Saving stays with the editor; stopped here, the browser would offer to save the web page.
+        if (isSaveShortcut(event)) return;
         event.stopPropagation();
-        if (event.key === "Escape") {
+        if (event.key === "Escape" && !event.nativeEvent.isComposing) {
           event.preventDefault();
+          event.nativeEvent.stopPropagation();
+          markEscapeHandled(event.nativeEvent);
           onClose();
         }
       }}
@@ -743,13 +861,13 @@ export function ShortcutsModal({ sketchMode, onClose }: { sketchMode: boolean; o
           </div>
         </div>
       </div>
-      <button className="workspace-modal-backdrop" aria-label={t("shortcuts.close")} onClick={onClose} />
+      <button type="button" tabIndex={-1} className="workspace-modal-backdrop" aria-label={t("shortcuts.close")} onClick={onClose} />
       {typeof document === "undefined"
         ? null
         : createPortal(
             <div className="shortcuts-print-sheet" aria-hidden="true">
               <h1>{t("shortcuts.title")}</h1>
-              <CustomKeysPrint />
+              <CustomKeysPrint query={query} />
               <ShortcutGroups groups={groups} />
             </div>,
             document.body,

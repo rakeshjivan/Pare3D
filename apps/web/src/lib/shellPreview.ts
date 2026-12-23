@@ -14,6 +14,8 @@ export type ShellPreviewSettings = {
   thickness: number;
   openings: unknown;
   edges: string;
+  /** The wall grown outward instead of inward (Discussion #2753). */
+  outward?: boolean;
   stack?: number;
   stackFoot?: unknown;
   gridCells?: number;
@@ -27,6 +29,10 @@ export type ShellPreviewSettings = {
   shelfSlope?: boolean;
   shelfCount?: number;
   shelfSpacing?: number;
+  /** A floor of its own (#2466); null or left out for one as thick as the wall. */
+  floor?: number | null;
+  /** Voronoi cells cut through the wall (Discussion #1880); null or left out for a closed wall. */
+  openWall?: unknown;
 };
 
 /**
@@ -39,6 +45,7 @@ export function shellPreviewKey(fingerprint: string, settings: ShellPreviewSetti
     settings.thickness,
     settings.openings,
     settings.edges,
+    settings.outward === true,
     settings.stack ?? 0,
     settings.stackFoot ?? null,
     settings.gridCells ?? 0,
@@ -52,6 +59,8 @@ export function shellPreviewKey(fingerprint: string, settings: ShellPreviewSetti
     settings.shelfSlope === true,
     settings.shelfCount ?? 1,
     settings.shelfSpacing ?? null,
+    settings.openWall ?? null,
+    settings.floor ?? null,
   ]);
 }
 

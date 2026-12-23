@@ -4,6 +4,18 @@
  */
 export const WHATS_NEW: ReadonlyArray<{ build: number; items: readonly string[] }> = [
   {
+    build: 141,
+    items: [
+      "Claude now designs in Pare 3D. Press Connect Claude at the top, add Pare 3D to the Claude app once, then ask Claude for a part and watch it appear in your open design. It uses your own Claude plan.",
+      "Claude replaces the ChatGPT and Gemini panel and the picture-to-mesh makers. STL, OBJ, 3MF and GLB files made elsewhere still drop straight in.",
+      "Pare 3D is now on layerling 1.212, 28 releases further, with everything Pare adds kept on top.",
+      "New shapes: picture frame, tool insert, pipe clamp, print-in-place bearing, worm gear set, rope pulley, energy chain, folding handle, VESA plate, keyhole hanger, Braille, washer, arrow, trapezohedron and a blank head.",
+      "Split cuts by colour, with interlocking teeth, or into as many pieces as your printer needs. A new Adapter tool joins two bodies of different sizes.",
+      "Push several faces in or out at once, use two textures on one body, and copy a texture from one part to another.",
+      "Large designs and meshes need less memory, and cuts, edges and print checks are faster.",
+    ],
+  },
+  {
     build: 140,
     items: ["With one free mesh maker set up, the picture now shows a link to set up the other too."],
   },

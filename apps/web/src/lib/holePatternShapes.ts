@@ -7,6 +7,7 @@ import {
   holeFootprintSize,
   holeCenterOwnSize,
   holeHasHead,
+  holeHeadOnFarSide,
   holeHeadAngle,
   holeHeadDepth,
   holeHeadSize,
@@ -14,6 +15,7 @@ import {
   holePatternTopLayer,
   holeCrossSection,
   insetFaceLoops,
+  normalizeHolePattern,
   holeTiltRadians,
   holeTurn,
   rackSlotSettings,
@@ -29,9 +31,10 @@ import { placementPatchForNewShape, type PlacementWorkplane } from "@/lib/placem
 import { facetOfCurvedSurface } from "@/lib/protractor";
 import { nearestFaceTriangle, planarFaceTriangles } from "@/lib/rotationPivot";
 import { roundFaceTriangles, type RoundFaceAxis } from "@/lib/roundFaceAxis";
-import { screwHoleFields, screwHoleSizesFor, type ScrewHoleSize } from "@/lib/screwHoleSizes";
+import { isCountersinkOf, screwHoleFields, screwHoleSizesFor, type ScrewHoleSize } from "@/lib/screwHoleSizes";
 import { makeShapeFromAsset, toolbarShapeAssets } from "@/lib/shapeCatalog";
 import { createLocalId } from "@/lib/localIds";
+import { tubeProfilesOf } from "@/lib/tubeProfile";
 import { loadedManifoldRuntime } from "@/lib/manifoldHandle";
 import { canonicalizeShape, shapeDepth, shapeWidth, withHoleMode } from "@/lib/workplaneShapes";
 import type { ShapeKind, WorkplaneShape } from "@/types/layerling";
@@ -54,6 +57,9 @@ export type PerforableFace = {
   wall?: number;
   /** The body's world triangles, nine numbers each, to find where each sloping hole leaves the wall. */
   body?: Float64Array;
+  /** The triangle picked and all triangles of the face, by their place in the body, to tell whether two picks are on one face. */
+  hit?: number;
+  triangles?: number[];
 };
 
 export type FaceReadResult =
@@ -73,14 +79,30 @@ export function readPerforableFace(positions: ArrayLike<number>, point: Vec, nor
   if (triangleCount === 0 || n.lengthSq() < 1e-12) return { ok: false, reason: "noFace" };
   n.normalize();
 
-  const p = new THREE.Vector3(point.x, point.y, point.z);
   const hit = nearestFaceTriangle(positions, point, n);
   if (hit < 0) return { ok: false, reason: "noFace" };
+  return perforableFaceAt(positions, point, n, hit, planarFaceTriangles(positions, hit));
+}
 
-  const face = planarFaceTriangles(positions, hit);
+/**
+ * `readPerforableFace` from the triangle the click landed on: `n` is the click's normal at length one, `face` the flat
+ * face round `hit`. Each of these is a walk over the whole mesh, so whoever has them already hands them on, and with
+ * `round` the round face round `hit` as well (null for none); left out, it is looked for here, once.
+ */
+function perforableFaceAt(
+  positions: ArrayLike<number>,
+  point: Vec,
+  n: THREE.Vector3,
+  hit: number,
+  face: ReturnType<typeof planarFaceTriangles>,
+  round?: ReturnType<typeof roundFaceTriangles>,
+): FaceReadResult {
+  const p = new THREE.Vector3(point.x, point.y, point.z);
   if (!face || (face.triangles.length < 2 && facetOfCurvedSurface(positions, face.triangles))) return { ok: false, reason: face ? "curved" : "noFace" };
-  // A facet of a round wall is two triangles in one plane, but the wall is curved: not a flat face (#1393).
-  if (flatOrRoundFaceTriangles(positions, hit)?.round) return { ok: false, reason: "curved" };
+  // A facet of a round wall is two triangles in one plane, but the wall is curved: not a flat face (#1393). The round
+  // face wins as in flatOrRoundFaceTriangles: when it reaches further than the flat strip.
+  const wall = round === undefined ? roundFaceTriangles(positions, hit) : round;
+  if (wall && wall.triangles.length > face.triangles.length) return { ok: false, reason: "curved" };
 
   const workplane = faceFrameWorkplane(point, n);
   // Lay the origin on the face's plane itself, not on whatever the click was slightly off by.
@@ -105,8 +127,7 @@ export function readPerforableFace(positions: ArrayLike<number>, point: Vec, nor
   const thickness = Math.max(0, planeOffset - lowest);
   const body = positions instanceof Float64Array ? positions : Float64Array.from(positions);
   const behind = nearestRayHit(body, origin, n.clone().negate());
-  const wall = behind === null ? thickness : Math.min(thickness, behind);
-  return { ok: true, face: { workplane, outline, thickness, wall, body } };
+  return { ok: true, face: { workplane, outline, thickness, wall: behind === null ? thickness : Math.min(thickness, behind), body, hit, triangles: face.triangles } };
 }
 
 /**
@@ -145,6 +166,11 @@ export function isRoundWallFace(face: HolePatternFace): face is RoundWallFace {
   return "round" in face;
 }
 
+/** The settings kept inside what the tool offers on this face: round a closed wall a number of holes frees the rows (Discussion #2982). */
+export function normalizeHolePatternOn(face: HolePatternFace | null, input: Partial<HolePatternSettings>): HolePatternSettings {
+  return normalizeHolePattern(input, face !== null && isRoundWallFace(face) && face.round.outline.closed);
+}
+
 export type HolePatternFaceReadResult =
   | { ok: true; face: HolePatternFace }
   | { ok: false; reason: "noFace" | "curved" };
@@ -161,12 +187,15 @@ export function readHolePatternFace(positions: ArrayLike<number>, point: Vec, no
   n.normalize();
   const hit = nearestFaceTriangle(positions, point, n);
   if (hit < 0) return { ok: false, reason: "noFace" };
-  const found = flatOrRoundFaceTriangles(positions, hit);
-  if (found?.round) {
-    const wall = readRoundWall(positions, found.triangles, found.round, point, n);
+  // The flat and the round face round the hit are found once here and handed on to the flat read: it looked for the
+  // hit and both faces again, seven walks over the mesh for a click on a flat face where three do.
+  const flat = planarFaceTriangles(positions, hit);
+  const round = roundFaceTriangles(positions, hit);
+  if (round && round.triangles.length > (flat?.triangles.length ?? 1)) {
+    const wall = readRoundWall(positions, round.triangles, round.axis, point, n);
     if (wall) return { ok: true, face: wall };
   }
-  return readPerforableFace(positions, point, normal);
+  return perforableFaceAt(positions, point, n, hit, flat, round);
 }
 
 /**
@@ -285,6 +314,11 @@ function readRoundWall(positions: ArrayLike<number>, triangles: number[], axisFi
     slot += 1;
   }
 
+  // The world's x seen along the axis (z on a wall lying along x), as a flat face's frame runs along it too.
+  const fixed = new THREE.Vector3(1, 0, 0).projectOnPlane(axis);
+  if (fixed.lengthSq() < 1e-8) fixed.set(0, 0, 1);
+  const start = Math.atan2(fixed.dot(around), fixed.dot(reference)) * radius;
+
   const clickedAlong = clicked.clone().sub(centre).dot(axis);
   const round: RoundWall = {
     axisPoint: { x: centre.x, y: centre.y, z: centre.z },
@@ -293,7 +327,7 @@ function readRoundWall(positions: ArrayLike<number>, triangles: number[], axisFi
     reference: { x: reference.x, y: reference.y, z: reference.z },
     around: { x: around.x, y: around.y, z: around.z },
     outside,
-    outline: { radius, circumference: Math.PI * 2 * radius, closed, triangles: flatTriangles, edges },
+    outline: { radius, circumference: Math.PI * 2 * radius, closed, triangles: flatTriangles, edges, start },
     others,
   };
   const facing = outside ? reference.clone() : reference.clone().negate();
@@ -359,6 +393,30 @@ function nearestRayHit(triangles: Float64Array, origin: THREE.Vector3, direction
   return Number.isFinite(nearest) ? nearest : null;
 }
 
+/** The most places a wall remembers its thickness at; past that it starts over. */
+const REMEMBERED_THICKNESS_LIMIT = 20000;
+
+/** The thickness already measured on a wall, by the exact place: a pattern redrawn while its numbers change asks at the same places again. */
+const rememberedThickness = new WeakMap<RoundWall, Map<string, number>>();
+
+/** `roundWallThickness`, measured once for each place of a wall (the wall as it was read: nothing changes it afterwards). */
+function rememberedWallThickness(wall: RoundWall, u: number, v: number): number {
+  let known = rememberedThickness.get(wall);
+  if (!known) {
+    known = new Map();
+    rememberedThickness.set(wall, known);
+  }
+  // The numbers in full, and -0 apart from 0, so only the very same ray is taken as measured.
+  const key = `${Object.is(u, -0) ? "-0" : u}:${Object.is(v, -0) ? "-0" : v}`;
+  let thickness = known.get(key);
+  if (thickness === undefined) {
+    thickness = roundWallThickness(wall, u, v);
+    if (known.size >= REMEMBERED_THICKNESS_LIMIT) known.clear();
+    known.set(key, thickness);
+  }
+  return thickness;
+}
+
 /** How much wider a countersink's cone gets for each millimetre it rises: 1 at 90 degrees (Discussion #1534). */
 function countersinkSlope(settings: Partial<Pick<HolePatternSettings, "headAngle">>) {
   const angle = holeHeadAngle(settings);
@@ -388,7 +446,7 @@ export function holePatternScrewSize(settings: Pick<HolePatternSettings, "form" 
   const near = (a: number | undefined, b: number | undefined) => a !== undefined && b !== undefined && Math.abs(a - b) < 0.005;
   return holePatternScrewSizes(type).find((size) => {
     const patch = holePatternScrewPatch(type, size);
-    return near(settings.size, patch.size) && near(holeHeadSize(settings), patch.headSize)
+    return near(settings.size, patch.size) && (type === "countersink" ? isCountersinkOf(size, holeHeadSize(settings), patch.headSize) : near(holeHeadSize(settings), patch.headSize))
       && (type === "countersink" ? near(holeHeadAngle(settings), patch.headAngle) : near(holeHeadDepth(settings), patch.headDepth));
   }) ?? null;
 }
@@ -399,6 +457,7 @@ const FORM_KIND: Record<HolePatternSettings["form"], ShapeKind> = {
   rectangle: "box",
   hexagon: "polygon",
   slot: "slot",
+  teardrop: "teardrop",
   // An own shape is a copy of itself; the kind is not used for it.
   custom: "box",
 };
@@ -407,6 +466,15 @@ const FORM_KIND: Record<HolePatternSettings["form"], ShapeKind> = {
  * A hole's frame turned round its normal by `turn` radians from x towards z, as `holeTurn` gives it: a turned rectangle
  * or slot stands in it, its width along the new x. The turn stays in the face, so the frame keeps its handedness.
  */
+/** A frame turned over about its x axis: its normal points the other way, so a shape standing on it hangs down instead. */
+function turnedOver(workplane: PlacementWorkplane): PlacementWorkplane {
+  return {
+    ...workplane,
+    normal: { x: -workplane.normal.x, y: -workplane.normal.y, z: -workplane.normal.z },
+    zAxis: { x: -workplane.zAxis.x, y: -workplane.zAxis.y, z: -workplane.zAxis.z },
+  };
+}
+
 function turnedWorkplane(workplane: PlacementWorkplane, turn: number): PlacementWorkplane {
   if (turn === 0) return workplane;
   const x = new THREE.Vector3(workplane.xAxis.x, workplane.xAxis.y, workplane.xAxis.z);
@@ -470,11 +538,14 @@ export function holeDepth(face: Pick<PerforableFace, "thickness">, settings: Pic
 }
 
 /** Kinds that are round seen from above, so an own shape of one takes a round room on the face (#1235). */
-const ROUND_KINDS = new Set<ShapeKind>(["cylinder", "sphere", "halfSphere", "cone", "curvedCone", "paraboloid", "tube", "ring", "torus", "counterbore", "countersink", "doubleCountersink", "finishingWasher"]);
+const ROUND_KINDS = new Set<ShapeKind>(["cylinder", "sphere", "halfSphere", "cone", "curvedCone", "head", "paraboloid", "tube", "ring", "torus", "counterbore", "countersink", "doubleCountersink", "finishingWasher"]);
 
 /** The footprint settings of a shape repeated over the face: its own width and depth, round for the round kinds. */
 export function holePatternCustomFootprint(shape: WorkplaneShape): Pick<HolePatternSettings, "customId" | "customWidth" | "customDepth" | "customRound"> {
-  return { customId: shape.id, customWidth: shapeWidth(shape), customDepth: shapeDepth(shape), customRound: ROUND_KINDS.has(shape.kind) && Math.abs(shapeWidth(shape) - shapeDepth(shape)) < 1e-6 };
+  // A straight tube or ring with a square, hexagonal or octagonal outside (#2556) is not round: its corners reach past
+  // the circle, so spacing it as round let neighbours overlap there (Antigravity, round 34).
+  const roundKind = ROUND_KINDS.has(shape.kind) && ((shape.kind !== "tube" && shape.kind !== "ring") || tubeProfilesOf(shape).profile === "round");
+  return { customId: shape.id, customWidth: shapeWidth(shape), customDepth: shapeDepth(shape), customRound: roundKind && Math.abs(shapeWidth(shape) - shapeDepth(shape)) < 1e-6 };
 }
 
 /** A shape and its parts with ids made by `idFor`, so a preview keeps the same ids while the numbers change. */
@@ -489,12 +560,15 @@ export type HolePatternPlan = {
   ring?: { length: number; onCorners: boolean };
   /** Mounting holes on a round face: they go round a circle. */
   roundFace?: boolean;
+  /** Mounting holes on a round face: the diameter of the circle through their middles (the bolt circle). */
+  boltCircle?: number;
   /** 19" rack holes: how the slots came out on the face, or why there are none. */
   rack?: RackFit;
   /** A hole in the middle was asked for (Discussion #1904): its place among `holes`, or null where it does not fit. */
   centerHole?: { index: number | null };
   /** The face's edge cuts the holes (Discussion #1771): how many thin strips it keeps to holes inside, and the wall it is measured by. */
   edgeCut?: { thin: number; wall: number; border: number };
+  countShort?: boolean;
   /**
    * The edge cuts the holes and keeps a frame (`edgeBorder`): the frame as a solid of its own, along the face's edge and
    * its openings, as thick as the body behind the face. It goes with the body after the holes are cut, so they stop where
@@ -508,16 +582,17 @@ export type HolePatternPlan = {
    */
   topLayer?: { slab: WorkplaneShape; thickness: number; color: string };
   /** On a round wall (#1393): its diameter, whether it goes all the way round, and then how many holes a row holds at what step. */
-  wall?: { diameter: number; closed: boolean; columns?: number; spacing?: number };
+  wall?: { diameter: number; closed: boolean; columns?: number; spacing?: number; rowSpacing?: number; noTeardrop?: boolean };
 };
 
 /**
  * Where each hole of a round wall goes (#1393): one frame per hole, standing straight out of the wall (or into the
  * bore) at its place, x round the axis, z along it. `reach(halfWidth)` gives how far from the axis the hole's foot and
  * top lie so that a straight hole of that half width cuts the wall clean: the side of the wall that bends away from
- * the hole's flat end is reached at the hole's edges too, not only in its middle.
+ * the hole's flat end is reached at the hole's edges too, not only in its middle. The wall's thickness is only looked
+ * for when `measured` asks for it (a ray against every other triangle of the body); else it is 0.
  */
-function roundWallPlaces(face: RoundWallFace, centers: Point2[]) {
+function roundWallPlaces(face: RoundWallFace, centers: Point2[], measured: boolean) {
   const { round } = face;
   const axis = new THREE.Vector3(round.axis.x, round.axis.y, round.axis.z);
   const thicknessByRow = new Map<string, number>();
@@ -532,9 +607,9 @@ function roundWallPlaces(face: RoundWallFace, centers: Point2[]) {
     };
     // The wall is measured once per row and twelfth of the way round: enough for a tapered or off-centre bore.
     const rowKey = `${Math.round(center.u / round.radius / (Math.PI / 6))}:${Math.round(center.v * 1000)}`;
-    let thickness = thicknessByRow.get(rowKey);
+    let thickness = measured ? thicknessByRow.get(rowKey) : 0;
     if (thickness === undefined) {
-      thickness = roundWallThickness(round, center.u, center.v);
+      thickness = rememberedWallThickness(round, center.u, center.v);
       thicknessByRow.set(rowKey, thickness);
     }
     /** A point `distance` from the axis, straight out at this hole. */
@@ -542,6 +617,12 @@ function roundWallPlaces(face: RoundWallFace, centers: Point2[]) {
     return { workplane, normal, thickness, at };
   });
 }
+
+/**
+ * How upright a round wall's axis has to stand for teardrop holes: within 45 degrees. On a wall lying flatter "up" turns
+ * from hole to hole round it.
+ */
+const TEARDROP_MIN_AXIS_UP = Math.SQRT1_2 - 1e-6;
 
 /** How far from the axis a flat end must lie for a straight hole of half width `half` to clear a wall surface of `radius` across its width. */
 function clearOfSurface(radius: number, half: number, inward: boolean) {
@@ -575,10 +656,10 @@ export function holePatternShapes(
   if (layer) settings = { ...settings, depth: layer.thickness + TOP_LAYER_OVERCUT };
   const tilt = holeTiltRadians(settings);
   const wall = face.wall ?? face.thickness;
-  const { centers, tooMany, ring, roundFace, rack, edgeCut, centerHole } = holePatternCenters(face.outline, settings, tilt === 0 ? 0 : wall);
+  const { centers, tooMany, ring, roundFace, boltCircle, rack, edgeCut, centerHole, countShort } = holePatternCenters(face.outline, settings, tilt === 0 ? 0 : wall);
   // The slots lie along the panel's width, however the face's frame runs.
   if (forRack && rack) settings = rackSlotSettings(settings, rack.angle);
-  if (tooMany || centers.length === 0) return { holes: [], tooMany, ...(ring ? { ring } : {}), ...(roundFace ? { roundFace } : {}), ...(rack ? { rack } : {}), ...(edgeCut ? { edgeCut } : {}), ...(centerHole ? { centerHole } : {}) };
+  if (tooMany || centers.length === 0) return { holes: [], tooMany, ...(ring ? { ring } : {}), ...(roundFace ? { roundFace } : {}), ...(boltCircle !== undefined ? { boltCircle } : {}), ...(rack ? { rack } : {}), ...(edgeCut ? { edgeCut } : {}), ...(centerHole ? { centerHole } : {}), ...(countShort ? { countShort } : {}) };
 
   if (settings.form === "custom" && custom) {
     // A copy of the shape stands upright on every place, turned with the face: a body a little sunk in so it joins, a
@@ -599,12 +680,13 @@ export function holePatternShapes(
         ...copy,
         ...(previewIdPrefix ? { id: `${previewIdPrefix}-${index}` } : {}),
         name: `${name} ${index + 1}`,
+        hidden: false,
         locked: false,
         ...placementPatchForNewShape(copy, workplane, base),
       };
       return canonicalizeShape(placed);
     });
-    return { holes: pieces, tooMany: false, ...(ring ? { ring } : {}), ...(roundFace ? { roundFace } : {}), ...(centerHole ? { centerHole } : {}) };
+    return { holes: pieces, tooMany: false, ...(ring ? { ring } : {}), ...(roundFace ? { roundFace } : {}), ...(boltCircle !== undefined ? { boltCircle } : {}), ...(centerHole ? { centerHole } : {}) };
   }
 
   // A round hole with a head is a counterbore or countersink shape (#1232), its head on the face.
@@ -623,8 +705,15 @@ export function holePatternShapes(
       : { screwHoleAngle: holeHeadAngle(settings), width: holeHeadSize(settings) + 2 * HOLE_OVERSHOOT * countersinkSlope(settings) }),
   } : null;
   const patternSize = head ? { width: head.width, height: head.width } : holeFootprintSize(settings);
+  // The head on the far side of the wall (Discussion #2256): the same shape turned over, its head HOLE_OVERSHOOT past the
+  // wall's inner surface and its shaft out through the face. Heads never slope, so the frame is the face's own turned over.
+  // Each hole measures the wall behind its own place, as a sloping hole does: the wall at the click may be a side wall
+  // seen end on (60 mm on a hollow box picked near its edge), and the heads went through the box to the far wall.
+  const farSideWall = holeHeadOnFarSide(settings) ? Math.max(0.5, face.wall ?? face.thickness) : null;
+  const farSideBody = farSideWall !== null && face.body && centers.length * (face.body.length / 9) <= SLOPED_RAY_BUDGET ? face.body : null;
   const { workplane } = face;
   const normal = new THREE.Vector3(workplane.normal.x, workplane.normal.y, workplane.normal.z);
+  const intoFace = normal.clone().negate();
   const origin = new THREE.Vector3(workplane.origin.x, workplane.origin.y, workplane.origin.z);
   const xAxis = new THREE.Vector3(workplane.xAxis.x, workplane.xAxis.y, workplane.xAxis.z);
   const zAxis = new THREE.Vector3(workplane.zAxis.x, workplane.zAxis.y, workplane.zAxis.z);
@@ -655,29 +744,39 @@ export function holePatternShapes(
       top = onFace.clone().addScaledVector(out, sloped.cap);
       base = onFace.clone().addScaledVector(out, -(inside + (settings.depth === null ? sloped.cap : 0)));
       length = top.distanceTo(base);
+    } else if (farSideWall !== null) {
+      const behind = farSideBody ? nearestRayHit(farSideBody, onFace, intoFace) : null;
+      const farSide = behind === null ? farSideWall : Math.max(0.5, behind);
+      top = onFace.clone().addScaledVector(normal, -(farSide + HOLE_OVERSHOOT));
+      length = farSide + 2 * HOLE_OVERSHOOT;
+      base = onFace.clone().addScaledVector(normal, HOLE_OVERSHOOT);
     } else {
       top = onFace.clone().addScaledVector(normal, HOLE_OVERSHOOT);
       base = top.clone().addScaledVector(normal, -height);
     }
+    // The teardrop lies along its own depth with its point up, unlike the others, which are outlines pushed up: it is
+    // turned a quarter about its x, so its depth goes along the hole's axis and its point to the face's -z, which is up.
+    const teardrop = settings.form === "teardrop";
+    const box = teardrop ? { width: size.width, depth: length, height: size.height } : { width: size.width, depth: size.height, height: length };
     const made = makeShapeFromAsset(
       { ...asset, name: `${namePrefix} ${index + 1}` },
       { x: 0, z: 0, elevation: 0 },
       {
-        width: size.width,
-        depth: size.height,
-        height: length,
+        width: box.width,
+        depth: box.depth,
+        height: box.height,
         sides: settings.form === "hexagon" ? 6 : undefined,
         ...(head ? { screwHoleShaft: head.screwHoleShaft, screwHoleHeadDepth: head.screwHoleHeadDepth, screwHoleAngle: head.screwHoleAngle } : {}),
       },
     );
-    const sized = { ...made, width: size.width, depth: size.height, height: length, size: Math.max(size.width, size.height) };
-    const placed = { ...sized, ...placementPatchForNewShape(sized, holeFrame, base), ...(previewIdPrefix ? { id: `${previewIdPrefix}-${index}` } : {}) };
+    const sized = { ...made, ...box, size: Math.max(box.width, box.depth) };
+    const placed = { ...sized, ...placementPatchForNewShape(sized, farSideWall !== null ? turnedOver(holeFrame) : holeFrame, base, false, teardrop ? -90 : 0), ...(previewIdPrefix ? { id: `${previewIdPrefix}-${index}` } : {}) };
     return canonicalizeShape(withHoleMode(placed, true));
   });
   const frame = edgeCut && edgeCut.border > 0 ? holePatternFrame(face, edgeCut.border, namePrefix, previewIdPrefix) : null;
   const slab = layer ? faceSlab(face, layer.thickness, null, namePrefix, previewIdPrefix ? `${previewIdPrefix}-top` : undefined) : null;
   const topLayer = layer && slab ? { slab: { ...slab, color: layer.color }, ...layer } : null;
-  return { holes, tooMany: false, ...(ring ? { ring } : {}), ...(roundFace ? { roundFace } : {}), ...(rack ? { rack } : {}), ...(edgeCut ? { edgeCut } : {}), ...(centerHole ? { centerHole } : {}), ...(frame ? { frame } : {}), ...(topLayer ? { topLayer } : {}) };
+  return { holes, tooMany: false, ...(ring ? { ring } : {}), ...(roundFace ? { roundFace } : {}), ...(boltCircle !== undefined ? { boltCircle } : {}), ...(rack ? { rack } : {}), ...(edgeCut ? { edgeCut } : {}), ...(centerHole ? { centerHole } : {}), ...(countShort ? { countShort } : {}), ...(frame ? { frame } : {}), ...(topLayer ? { topLayer } : {}) };
 }
 
 /**
@@ -789,11 +888,19 @@ function roundWallHoleShapes(
   const fitSettings: HolePatternSettings = round.outside && holeTurn(settings) !== 0
     ? { ...settings, holeAngle: -(settings.holeAngle ?? 0) }
     : settings;
-  const result = roundWallCenters(round.outline, fitSettings);
-  const wall = { diameter: round.radius * 2, closed: round.outline.closed, ...(result.columns !== undefined ? { columns: result.columns, spacing: result.spacing } : {}) };
+  const teardrop = settings.form === "teardrop";
+  if (teardrop && Math.abs(round.axis.y) < TEARDROP_MIN_AXIS_UP) {
+    return { holes: [], tooMany: false, wall: { diameter: round.radius * 2, closed: round.outline.closed, noTeardrop: true } };
+  }
+  // On a wall whose axis points up, a teardrop's point is fitted towards +v; on one pointing down, like a flat face.
+  const axisUp = round.axis.y > 0;
+  const result = roundWallCenters(round.outline, teardrop && axisUp ? { ...fitSettings, teardropTipPlusV: true } as HolePatternSettings : fitSettings);
+  const wall = { diameter: round.radius * 2, closed: round.outline.closed, ...(result.columns !== undefined ? { columns: result.columns, spacing: result.spacing } : {}), ...(result.rowSpacing !== undefined ? { rowSpacing: result.rowSpacing } : {}) };
   if (settings.form === "custom" && !custom) return { holes: [], tooMany: false, wall };
-  if (result.tooMany || result.centers.length === 0) return { holes: [], tooMany: result.tooMany, wall };
-  const places = roundWallPlaces(face, result.centers);
+  const short = result.countShort ? { countShort: true } : {};
+  if (result.tooMany || result.centers.length === 0) return { holes: [], tooMany: result.tooMany, wall, ...short };
+  // Only a hole right through the wall reaches as far as the wall is thick; an own shape and a hole of a set depth do not ask.
+  const places = roundWallPlaces(face, result.centers, settings.form !== "custom" && settings.depth === null);
   const radius = round.radius;
   const inward = round.outside;
   /** Distance from the axis, measured the way the hole points into the body: in from the outside, out from a bore. */
@@ -812,12 +919,13 @@ function roundWallHoleShapes(
         ...copy,
         ...(previewIdPrefix ? { id: `${previewIdPrefix}-${index}` } : {}),
         name: `${name} ${index + 1}`,
+        hidden: false,
         locked: false,
         ...placementPatchForNewShape(copy, place.workplane, place.at(foot)),
       };
       return canonicalizeShape(placed);
     });
-    return { holes: pieces, tooMany: false, wall };
+    return { holes: pieces, tooMany: false, wall, ...short };
   }
 
   const headType = holeHasHead(settings) ? settings.holeType as "counterbore" | "countersink" : null;
@@ -848,21 +956,23 @@ function roundWallHoleShapes(
         : { screwHoleAngle: holeHeadAngle(settings), width: holeHeadSize(settings) + 2 * topOver * countersinkSlope(settings) }),
     } : null;
     const size = head ? { width: head.width, height: head.width } : footprint;
+    const box = teardrop ? { width: size.width, depth: height, height: size.height } : { width: size.width, depth: size.height, height };
     const made = makeShapeFromAsset(
       { ...asset, name: `${namePrefix} ${index + 1}` },
       { x: 0, z: 0, elevation: 0 },
       {
-        width: size.width,
-        depth: size.height,
-        height,
+        width: box.width,
+        depth: box.depth,
+        height: box.height,
         sides: settings.form === "hexagon" ? 6 : undefined,
         ...(head ? { screwHoleShaft: head.screwHoleShaft, screwHoleHeadDepth: head.screwHoleHeadDepth, screwHoleAngle: head.screwHoleAngle } : {}),
       },
     );
-    const sized = { ...made, width: size.width, depth: size.height, height, size: Math.max(size.width, size.height) };
-    // The hole stands on its far end and reaches up to the open end, along the frame's normal.
-    const placed = { ...sized, ...placementPatchForNewShape(sized, turnedWorkplane(place.workplane, turn), place.at(end)), ...(previewIdPrefix ? { id: `${previewIdPrefix}-${index}` } : {}) };
+    const sized = { ...made, ...box, size: Math.max(box.width, box.depth) };
+    // The hole stands on its far end and reaches up to the open end, along the frame's normal. A teardrop's point goes
+    // to whichever end of the wall's axis is the upper one.
+    const placed = { ...sized, ...placementPatchForNewShape(sized, turnedWorkplane(place.workplane, turn), place.at(end), false, teardrop ? (axisUp ? 90 : -90) : 0), ...(previewIdPrefix ? { id: `${previewIdPrefix}-${index}` } : {}) };
     return canonicalizeShape(withHoleMode(placed, true));
   });
-  return { holes, tooMany: false, wall };
+  return { holes, tooMany: false, wall, ...short };
 }

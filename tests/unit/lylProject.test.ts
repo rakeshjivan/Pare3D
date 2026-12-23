@@ -92,6 +92,7 @@ describe("layerling .lyl project packages", () => {
       hidden: index === 4,
       mirrorX: index === 5,
       sides: index + 3,
+      pyramidCentred: kind === "pyramid" ? true : undefined,
       teeth: kind === "gear" ? 18 : undefined,
       toothSize: kind === "gear" ? 3.25 : undefined,
       toothWidth: kind === "gear" ? 2.75 : undefined,
@@ -133,6 +134,44 @@ describe("layerling .lyl project packages", () => {
       formatVersion: LYL_FORMAT_VERSION,
     });
     expect(document.assets.filter((entry) => entry.kind === "derived-mesh")).toHaveLength(0);
+  });
+
+  it("keeps a sector's side count through saving and opening, and a round one round (Discussion #2687)", async () => {
+    const withSides = shape("sector", "sector-sides", { width: 40, depth: 40, sectorAngle: 135, sectorInnerDiameter: 20, sectorEndRadius: 2, sides: 8 });
+    const round = shape("sector", "sector-round", { width: 40, depth: 40, sectorAngle: 90 });
+    const restored = await importLylProject(await exportLylProject(input([withSides, round])));
+    const byId = new Map(restored.shapes.map((item) => [item.id, item]));
+    expect(byId.get("sector-sides")?.sides).toBe(8);
+    expect(byId.get("sector-sides")?.sectorEndRadius).toBe(2);
+    expect(byId.get("sector-round")?.sides).toBeUndefined();
+  });
+
+  it("keeps a U channel and its lid through saving and opening (Discussion #2929)", async () => {
+    const segments = [{ length: 20, bendAngle: 90, bendRadius: 15, roll: 0 }, { length: 20, bendAngle: 0, bendRadius: 15, roll: 0 }];
+    const channel = shape("bentTube", "channel", { bentTubeProfile: "uChannel", bentTubeInnerProfile: "none", bentTubeSize: 10, bentTubeProfileWidth: 20, bentTubeWall: 1.5, bentTubeSegments: segments });
+    const lid = shape("bentTube", "lid", { bentTubeProfile: "uChannel", bentTubeInnerProfile: "none", bentTubeSize: 10, bentTubeProfileWidth: 20, bentTubeWall: 1.5, bentTubeSegments: [{ ...segments[0], roll: 180 }, segments[1]], bentTubeLid: { of: "channel", play: 0.2 } });
+    const restored = await importLylProject(await exportLylProject(input([channel, lid])));
+    const byId = new Map(restored.shapes.map((item) => [item.id, item]));
+    expect(byId.get("channel")?.bentTubeProfile).toBe("uChannel");
+    expect(byId.get("channel")?.bentTubeLid).toBeUndefined();
+    expect(byId.get("lid")?.bentTubeLid).toEqual({ of: "channel", play: 0.2 });
+    // A lid on a profile that is no channel is refused.
+    const broken = mutateProject(await exportLylProject(input([channel, lid])), (document) => {
+      document.states.forEach((state) => state.nodes.forEach((node) => {
+        const definition = node.definition as Record<string, unknown>;
+        if (definition.bentTubeLid) definition.bentTubeProfile = "round";
+      }));
+    });
+    await expect(importLylProject(broken)).rejects.toThrow(/bentTubeLid/);
+  });
+
+  it("keeps a narrowing at both ends through saving and opening, and a one-ended one one-ended (Discussion #2764)", async () => {
+    const twoEnds = shape("box", "narrow-both", { width: 30, depth: 40, narrowEnd: 8, narrowSide: "left", narrowStart: 0.4, narrowCurve: 0.5, narrowBoth: true });
+    const oneEnd = shape("box", "narrow-one", { width: 30, depth: 40, narrowEnd: 8, narrowSide: "back" });
+    const restored = await importLylProject(await exportLylProject(input([twoEnds, oneEnd])));
+    const byId = new Map(restored.shapes.map((item) => [item.id, item]));
+    expect(byId.get("narrow-both")).toMatchObject({ narrowBoth: true, narrowSide: "left", narrowEnd: 8, narrowStart: 0.4, narrowCurve: 0.5 });
+    expect(byId.get("narrow-one")?.narrowBoth).toBeUndefined();
   });
 
   it("keeps the top edge of a text's letters through saving and opening, and refuses a broken one (#225)", async () => {
@@ -301,7 +340,28 @@ describe("layerling .lyl project packages", () => {
     await expect(importLylProject(await exportLylProject(input([broken])))).rejects.toThrow(/inset/);
   });
 
-  it("keeps the side of a swept section that runs along the path, and refuses another word (#732)", async () => {
+  it("opens a project whose sketch has a line without its point, and leaves that line out (#2259)", async () => {
+    const plate = shape("mesh", "plate", {
+      name: "Sketch extrusion",
+      sketchOperation: "extrude",
+      sketchProfile: {
+        points: [{ id: "p1", x: 0, z: 0 }, { id: "p2", x: 40, z: 0 }, { id: "p3", x: 40, z: 30 }],
+        segments: [
+          { id: "s1", startId: "p1", endId: "p2", kind: "line" },
+          { id: "s2", startId: "p2", endId: "p3", kind: "line" },
+          { id: "s3", startId: "p3", endId: "p1", kind: "line" },
+          // What the editor saved after a click on a locked line: a start that was never added.
+          { id: "s4", startId: "gone", endId: "p2", kind: "line" },
+        ],
+      },
+      importedMesh: { positions: [0, 0, 0, 1, 0, 0, 0, 1, 0], baseWidth: 40, baseDepth: 30, baseHeight: 3, triangleCount: 1, sourceFormat: "json" },
+    });
+    const restored = await importLylProject(await exportLylProject(input([plate])));
+    expect(restored.shapes[0].sketchProfile?.points).toHaveLength(3);
+    expect(restored.shapes[0].sketchProfile?.segments.map((segment) => segment.id)).toEqual(["s1", "s2", "s3"]);
+  });
+
+  it("keeps the side of a swept section on the path (#732) and its end size (#2263), and refuses what is neither", async () => {
     const sweep = shape("mesh", "rail", {
       name: "Sketch sweep",
       sketchOperation: "sweep",
@@ -322,6 +382,12 @@ describe("layerling .lyl project packages", () => {
     expect((await importLylProject(await exportLylProject(input([middle])))).shapes[0].sketchProfile?.sweepAnchor).toBeUndefined();
     const broken = { ...sweep, sketchProfile: { ...sweep.sketchProfile!, sweepAnchor: "top" as never } };
     await expect(importLylProject(await exportLylProject(input([broken])))).rejects.toThrow(/sweepAnchor/);
+    const horn = { ...sweep, sketchProfile: { ...sweep.sketchProfile!, sweepEndSize: 30 } };
+    expect((await importLylProject(await exportLylProject(input([horn])))).shapes[0].sketchProfile?.sweepEndSize).toBe(30);
+    const same = { ...sweep, sketchProfile: { ...sweep.sketchProfile!, sweepEndSize: 100 } };
+    expect((await importLylProject(await exportLylProject(input([same])))).shapes[0].sketchProfile?.sweepEndSize).toBeUndefined();
+    const huge = { ...sweep, sketchProfile: { ...sweep.sketchProfile!, sweepEndSize: 900 } };
+    await expect(importLylProject(await exportLylProject(input([huge])))).rejects.toThrow(/sweepEndSize/);
   });
 
   it("preserves nested groups, holes, intersection metadata, edge history, B-Rep, and undo/redo", async () => {

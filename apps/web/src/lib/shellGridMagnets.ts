@@ -1,7 +1,7 @@
-import { GRIDFINITY_GRID, MAX_GRIDFINITY_LARGE_PLATE_UNITS, gridfinityOutlineCells } from "@/lib/gridfinityGeometry";
+import { GRIDFINITY_GRID, gridfinityOutlineCells } from "@/lib/gridfinityGeometry";
 import type { LidShapeMagnets } from "@/lib/lidTool";
 import { shapeDepth, shapeWidth } from "@/lib/workplaneShapes";
-import { MAX_SHELL_GRID_CELLS, SHELL_GRID_PLAY } from "@/lib/shellGridLimits";
+import { MAX_SHELL_GRID_CELLS, MAX_SHELL_GRID_UNITS, SHELL_GRID_PLAY } from "@/lib/shellGridLimits";
 import type { WorkplaneShape } from "@/types/layerling";
 
 /*
@@ -26,7 +26,7 @@ export function shellGridOf(shape: WorkplaneShape) {
 export function shellGridCellsOf(width: number, depth: number, wall: number, most: number): Point[] {
   const hx = width / 2 - wall, hz = depth / 2 - wall;
   if (hx <= 0 || hz <= 0) return [];
-  const all = gridfinityOutlineCells([{ x: -hx, z: -hz }, { x: hx, z: -hz }, { x: hx, z: hz }, { x: -hx, z: hz }], MAX_GRIDFINITY_LARGE_PLATE_UNITS);
+  const all = gridfinityOutlineCells([{ x: -hx, z: -hz }, { x: hx, z: -hz }, { x: hx, z: hz }, { x: -hx, z: hz }], MAX_SHELL_GRID_UNITS);
   const distance = (c: Point) => Math.hypot(c.x, c.z);
   return [...all].sort((p, q) => distance(p) - distance(q) || p.z - q.z || p.x - q.x).slice(0, Math.max(1, Math.min(most, MAX_SHELL_GRID_CELLS)));
 }
@@ -43,6 +43,11 @@ function turnedMeetsSquare(x: number, z: number, width: number, depth: number, t
     const [lo2, hi2] = [Math.min(...project(square)), Math.max(...project(square))];
     return hi1 > lo2 + 1e-6 && hi2 > lo1 + 1e-6;
   });
+}
+
+/** The circle round a pocket or a round post seen from above: the diameter, or a six-sided pocket's width over its corners. */
+function acrossOf(part: WorkplaneShape) {
+  return Math.max(shapeWidth(part), shapeDepth(part));
 }
 
 /** Whether a circle meets an upright square. */
@@ -63,7 +68,7 @@ export function magnetsMeetGridCells(shape: WorkplaneShape, magnets: LidShapeMag
   const cells = shellGridCellsOf(width, depth, grid.wall, grid.cells).map((cell) => ({ x: cell.x + shape.x, z: cell.z + shape.z }));
   const meets = (part: WorkplaneShape, extra: number, cell: Point) => (part.kind === "box"
     ? turnedMeetsSquare(part.x, part.z, shapeWidth(part) + 2 * extra, shapeDepth(part) + 2 * extra, part.rotation ?? 0, cell, half)
-    : circleMeetsSquare(part.x, part.z, shapeWidth(part) / 2 + extra, cell, half));
+    : circleMeetsSquare(part.x, part.z, acrossOf(part) / 2 + extra, cell, half));
   // A pocket with the wall round it, as far as a post's round part reaches. A post the kernel could not draw exactly is one
   // mesh for all four corners: its size says nothing about one corner, and it reaches no further towards the middle than
   // its pocket's wall (the rest of it runs out to the corner), so only the exact parts, a cylinder or a box, are looked at.
@@ -85,7 +90,7 @@ export function magnetsGridLeastSize(shape: WorkplaneShape, magnets: LidShapeMag
   const count = (values: number[]) => new Set(values.map((value) => Math.round(value * 1000))).size;
   const columns = count(now.map((cell) => cell.x));
   const rows = count(now.map((cell) => cell.z));
-  const diameter = Math.max(...magnets.pockets.map((pocket) => shapeWidth(pocket)));
+  const diameter = Math.max(...magnets.pockets.map(acrossOf));
   // The Lid tool looks for each pocket's place in steps of 0.05 mm along the corner's diagonal, so it lands up to a step further in.
   const reach = diameter / 2 + MAGNET_POCKET_WALL + 0.05 / Math.SQRT2;
   const same = { x: 0, z: 0, edgeTreatmentHistory: [{ feature: { kind: "shell", amount: grid.wall, shellGrid: { cells: columns * rows } } }] } as unknown as WorkplaneShape;

@@ -109,7 +109,7 @@ export function carryScanFrame(before: WorkplaneShape, next: WorkplaneShape): Wo
     ...next,
     importedMesh: {
       ...rest,
-      scanFrame: carried.toArray(),
+      scanFrame: Array.from(carried.toArray()),
       // The original file goes with the part through every edit.
       ...(was_.originalAssetId ?? was_.assetId ? { originalAssetId: was_.originalAssetId ?? was_.assetId } : {}),
     },

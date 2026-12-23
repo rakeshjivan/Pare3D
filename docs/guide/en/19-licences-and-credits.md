@@ -11,7 +11,7 @@ Pare 3D comes with **no warranty**, to the extent the law allows - see sections 
 
 ## Where the code comes from
 
-Pare 3D began as a modified version of **layerling** (copyright 2026 layerling contributors), which in turn is a modified version of **SketchForge-3D** by Formsmith746 and the SketchForge contributors (copyright 2026 SketchForge contributors). Both are licensed under the AGPL-3.0, as Pare 3D is. Pare 3D has been changed substantially since, with its own Sculpt tools, printer integration and design; the history of every change is in the source code. Their copyright notices are kept in the source as the licence requires.
+Pare 3D began as a modified version of **Pare 3D** (copyright 2026 Pare 3D contributors), which in turn is a modified version of **SketchForge-3D** by Formsmith746 and the SketchForge contributors (copyright 2026 SketchForge contributors). Both are licensed under the AGPL-3.0, as Pare 3D is. Pare 3D has been changed substantially since, with its own Sculpt tools, printer integration and design; the history of every change is in the source code. Their copyright notices are kept in the source as the licence requires.
 
 ## Open-source libraries
 

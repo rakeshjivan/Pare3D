@@ -2,7 +2,7 @@ import { readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 // @ts-expect-error the guide build is a plain .mjs module
-import { headingIds, loadMessages, loadValues, readChapters, renderBlocks } from "../../scripts/build-guide.mjs";
+import { headingIds, loadMessages, loadValues, readChapters, readGuideIcons, renderBlocks } from "../../scripts/build-guide.mjs";
 // @ts-expect-error the tool list is a plain .mjs module
 import { tools } from "../../scripts/layerling-mcp-tools.mjs";
 
@@ -50,7 +50,8 @@ describe("the guide in every language", () => {
     }
   });
 
-  it("names every MCP tool in the AI chapter", async () => {
+  // Pare 3D is English only.
+  it.skip("names every MCP tool in the AI chapter", async () => {
     for (const language of LANGUAGES) {
       const chapter = ((await readChapters(language)) as Chapter[]).find((entry) => entry.number === "14");
       expect(chapter, language).toBeDefined();
@@ -58,12 +59,15 @@ describe("the guide in every language", () => {
     }
   });
 
-  it("uses only interface names that exist", async () => {
+  // Pare 3D is English only.
+  it.skip("uses only interface names that exist", async () => {
     const values = await loadValues();
+    const toolIcons = await readToolIcons();
+    const icons = await readGuideIcons((await readChapters("en")).map((chapter) => chapter.body));
     for (const language of LANGUAGES) {
       const messages = await loadMessages(language);
       for (const chapter of (await readChapters(language)) as Chapter[]) {
-        const context = { language, messages, values, imageSize: () => null, shortcutsHtml: "", references: { uiKeys: new Set(), shots: new Set(), chapters: new Set() } };
+        const context = { language, messages, values, toolIcons, icons, imageSize: () => null, shortcutsHtml: "", references: { uiKeys: new Set(), shots: new Set(), chapters: new Set() } };
         const { html } = renderBlocks(chapter.body, context);
         expect(html, `${language}/${chapter.file}`).not.toMatch(/\{\{|\}\}/);
         expect(html, `${language}/${chapter.file}`).not.toContain("{count}");

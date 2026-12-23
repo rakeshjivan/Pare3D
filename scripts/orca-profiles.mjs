@@ -254,6 +254,14 @@ export const PRINTERS = [
   ["Anycubic", "Anycubic Predator"],
   ["RolohaunDesign", "Rolohaun Delta Flyer Refit"],
   ["BenFab", "BenFab 450"],
+  ["Namma", "Namma ANA 300 HT"],
+  ["Namma", "Namma ANA 300G"],
+  ["Namma", "Namma ANA 300X"],
+  ["Namma", "Namma ANA 300X V2"],
+  ["Namma", "Namma ANA 600X"],
+  ["Namma", "Namma EVA 500 - 3DF05"],
+  ["Namma", "Namma EVA 1000 - 3DF05"],
+  ["Namma", "Namma Lucy 300Y"],
 ];
 
 /** How the vendor is written in the menu. */
@@ -266,9 +274,16 @@ export function orcaCheckout(given) {
     const result = spawnSync("git", args, { cwd, stdio: "inherit" });
     if (result.status !== 0) throw new Error(`git ${args.join(" ")} failed`);
   };
-  run(["clone", "--depth", "1", "--filter=blob:none", "--sparse", ORCA_REPOSITORY, work]);
-  run(["sparse-checkout", "set", "resources/profiles"], work);
-  return { root: work, cleanup: () => rmSync(work, { recursive: true, force: true }) };
+  const cleanup = () => rmSync(work, { recursive: true, force: true });
+  try {
+    run(["clone", "--depth", "1", "--filter=blob:none", "--sparse", ORCA_REPOSITORY, work]);
+    run(["sparse-checkout", "set", "resources/profiles"], work);
+  } catch (error) {
+    // A clone that failed leaves no half checkout behind in the temp folder.
+    cleanup();
+    throw error;
+  }
+  return { root: work, cleanup };
 }
 
 export function listJson(directory) {
@@ -289,6 +304,7 @@ export function vendorMachines(profilesRoot, vendor) {
   const resolved = new Map();
   const resolve = (name, trail = []) => {
     if (resolved.has(name)) return resolved.get(name);
+    if (trail.includes(name)) throw new Error(`${vendor}: cyclic inherits (${[...trail, name].join(" -> ")})`);
     const own = byName.get(name);
     if (!own) throw new Error(`${vendor}: profile "${name}" not found (${trail.join(" <- ")})`);
     const parent = own.inherits ? resolve(own.inherits, [...trail, name]) : {};

@@ -1,6 +1,6 @@
 ---
 title: Text and curved lettering
-summary: Raised or engraved lettering in eight typefaces or one of your own, and if you like along a circular arc, such as on a coin, a lid or a ring.
+summary: Raised or engraved lettering in eight typefaces or one of your own, and if you like along a curve of your own or a circular arc, such as on a coin, a lid or a ring.
 ---
 
 ## Adding text
@@ -15,6 +15,8 @@ Choose {{ui:shape.text}} in the shape library and place it. In the {{ui:prop.tex
 - **Size:** You set the length and width of the line as with any shape. Drag the handles or type the dimensions.
 - **{{ui:prop.textSpacing}}:** The space between the letters on top of the one the font has, in per cent of the letter size: 0 leaves it as the font made it, above it the letters stand further apart, below it (down to -50) tighter, which a font of your own often needs. The letters keep their size and the box follows the line, on straight and on curved text. The spacing is not applied to Arabic and Hebrew, whose letters join up.
 - **{{ui:prop.textStretch}}:** Off at first: the letters keep their proportions and sit in the middle of the frame, so a frame pulled wider or deeper than the word needs stays larger than the letters. Switch it on and the letters are stretched to fill the whole frame in both directions: a capital can be made lower or narrower. It is for straight text; curved text has its own letter size.
+
+![The settings of a text: the text itself, the typeface, letter size and height, with more below.](shot:text-settings)
 
 Text is at first a single body. If you want to treat the letters individually, click {{ui:inspector.separateParts}}. Then every letter is a shape of its own.
 
@@ -50,7 +52,7 @@ Good to know:
 
 ## Your own fonts
 
-The list under {{ui:prop.font}} draws every font in its own letters, with the words of your text, so you see how they will look before you choose. The same goes for the fonts in the window below; the fonts listed from your computer show their names in their own letters. Arrow keys and [[Enter]] work in the list, and a letter jumps to the next font that starts with it.
+The list under {{ui:prop.font}} draws every font in its own letters, with the words of your text, so you see how they will look before you choose. Move the pointer or the arrow keys over an entry and the text in the 3D view wears that font meanwhile; nothing is changed until you pick one, and closing the list puts the old font back. In the window below, the fonts show their names in their own letters. Arrow keys and [[Enter]] work in the list, and a letter jumps to the next font that starts with it.
 
 Besides the eight built-in fonts you can use any font of your own: a font file from your computer or, in Chrome and Edge, a font installed on your computer. Choose {{ui:font.manage}} at the bottom of {{ui:prop.font}}. The {{ui:font.title}} window opens.
 
@@ -85,7 +87,7 @@ A font of your own stays **in this browser on this computer**. Another browser o
 
 ### Passing on designs with a font of your own
 
-A design does **not store the font file**, only the outlines of the letters its texts use, those in earlier steps of the history included. If a text says "Hello", only H, e, l and o travel with it. That holds for every way a design is saved: in the browser, on your own server, as a `.lyl` file and in {{ui:myShapes.title}}.
+A design does **not store the font file**, only the outlines of A to Z and a to z, on which its letters are sized and spaced, and of the other characters its texts use, those in earlier steps of the history included. If a text says "Café 2", the Latin letters, é and 2 travel with it. That holds for every way a design is saved: in the browser, on your own server, as a `.lyl` file and in {{ui:myShapes.title}}.
 
 So:
 
@@ -94,7 +96,7 @@ So:
 - **Exports hold geometry only.** STL, 3MF, OBJ, STEP and SVG contain bodies and outlines, no font.
 - **Older Pare 3D versions** do not know fonts of one's own yet and draw such texts in Multilanguage.
 
-**Licences:** Fonts are protected by copyright, and their licence says what you may do with them. The embedded letter outlines are what PDF files take along from a font, and most licences allow that. Some commercial fonts, though, forbid passing on even single letters. Before you pass on or publish a design with a font of your own, check the font's licence. Free fonts such as those from Google Fonts (mostly under the SIL Open Font License) can be passed on without worry. For a printed part or an exported STL it does not matter: they hold no font any more, only geometry.
+**Licences:** Fonts are protected by copyright, and their licence says what you may do with them. The embedded letter outlines are what PDF files take along from a font, and most licences allow that. A design always carries A to Z and a to z; a PDF usually keeps only the letters it uses. Some commercial fonts, though, forbid passing on even single letters. Before you pass on or publish a design with a font of your own, check the font's licence. Free fonts such as those from Google Fonts (mostly under the SIL Open Font License) can be passed on without worry. For a printed part or an exported STL it does not matter: they hold no font any more, only geometry.
 
 ## Raised or engraved
 
@@ -106,6 +108,8 @@ For lettering on a side face, first put the workplane on that face, see [View an
 ## Stencils: bridges for the middle of letters
 
 Cut through a plate, letters like O, A and B lose their middle: it lies loose inside the letter and falls out. {{ui:stencilBridges.title}} holds it to the plate with small bridges, as on a stencil.
+
+![A stencil: small bridges hold the middles of B, O and A.](shot:stencil)
 
 1. Switch the text to {{ui:inspector.hole}}, let it reach through the plate and select both, grouped or not.
 2. Click {{ui:stencilBridges.title}} in the {{ui:editor.section.splitShape}} group of the ribbon, right-click the selection, or find it with [[Ctrl]]+[[K]]. The bridges show in orange where they will go.
@@ -141,6 +145,10 @@ All settings of the tag are in the card {{ui:nameTag.title}}, at the top of the 
 - **{{ui:nameTag.layers}}:** one row per layer, from the top down. Each row has the colour (click the coloured square), how much wider the layer is than the letters, its height and {{ui:nameTag.noHoles}}, which fills the holes in letters such as O and A. {{ui:nameTag.corners}} sets how a wider layer goes round the corners of the letters: {{ui:nameTag.corner.round}}, {{ui:nameTag.corner.bevel}} or {{ui:nameTag.corner.miter}}. The top row is the letters themselves. **+** adds a layer at the bottom, **–** takes the bottom layer away. A tag has two to six layers.
 - **{{ui:nameTag.keyring}}:** gives the bottom layer a straight tab with a round end and a hole for a key ring; the tab grows with the hole. A 3 mm hole, the default, makes a tab 6.5 mm wide that sticks out 6.75 mm, the hole's edge 2 mm from the edge of the bottom layer. Choose the {{ui:nameTag.keyringDiameter}} and the {{ui:nameTag.keyringSide}}: {{ui:nameTag.side.left}}, {{ui:nameTag.side.right}} or {{ui:nameTag.side.top}}. The hole goes through every layer it touches, and the tab moves along when you change the words, the letter size or the font. {{ui:nameTag.keyringAlong}} moves the tab up or down along its side (along the top: left or right), up to where it would leave the side; 0 is the middle. Use it when the middle of the side meets a gap, as beside a J, and move the tab to the part of the letter that reaches out.
 - **{{ui:nameTag.letterEdge}}:** rounds or chamfers the top edge of the letters on the top layer, the way a printed tag is finished: {{ui:nameTag.edge.none}}, {{ui:nameTag.edge.round}} or {{ui:nameTag.edge.chamfer}}, with the {{ui:nameTag.letterEdgeSize}} (0.4 mm to start with, at most as high as the layer). It works for every font and word. The edge is part of the letters' mesh, so the edge tool takes such a text as a mesh, which for a text this fine is heavy; pick the edge here instead.
+
+![A name tag with the name on two lines on a rectangular plate, and the settings of the Name tag card beside it.](shot:name-tag-plate)
+
+![A name tag turned over: the card's Back side with a phone number and an e-mail address, and the text sunk into the underside.](shot:name-tag-back)
 
 Every change shows at once. The tag is a bundle: it moves as one, and each layer stays a body of its own in its own colour, the way a slicer needs them for a multicolour print. To round or bevel the edges of one layer, click {{ui:group.editBundle}} and pick the layer, see [Breaking edges and hollowing bodies](chapter:edges-and-hollowing).
 
@@ -180,6 +188,10 @@ Choose {{ui:shape.qrCode}} in the shape library. A window opens; the cursor is a
 - **{{ui:qrCode.quietZone}}:** scanners need an empty rim four modules wide round the code. On a plate the rim is part of the plate; switch it off only if the plate sits on a larger light surface. The code alone has no rim of its own: leave the room free round it.
 - **Heights:** the height of the code, or on a plate the code height or engraving depth, and the plate thickness.
 
+![The QR code window: the address typed in, the finished code underneath, and the error correction level.](shot:qr-code)
+
+For a Wi-Fi code that lets guests join your network with a scan, type the network into {{ui:qrCode.text}} like this: `WIFI:T:WPA;S:name;P:password;;`, with your network's name after S: and its password after P:. WPA also stands for WPA2 and WPA3; for an open network write `T:nopass` and leave out the P: part. If the name or the password contains `\`, `;`, `,`, `:` or `"`, put a backslash in front of that character.
+
 The preview shows the code as it will be built. {{ui:qrCode.ok}} puts it in the middle of the plate.
 
 The code is a body like any other: move it, turn it, scale it (keep width and depth the same, or the code is stretched), group it, or make it a hole and group it into a part of your own to engrave it there. Scaling it scales the whole code; each module stays square.
@@ -204,3 +216,29 @@ Once you switch it on, the text runs along the circle. All letters stand on the 
 **The centre of the circle is the centre of the shape.** That is why aligning works as usual: if you centre the text with a cylinder or ring, it sits exactly concentric on it. When you pull a handle, radius and letter size grow together, so the lettering is not distorted.
 
 > **Tip:** At the top of the circle the letters stand outside the baseline; with {{ui:prop.textInward}} they stand inside, heads towards the centre. For the lettering to fit on a disc, the radius plus the letter size should be smaller than the disc's radius.
+
+## Text on your own curve
+
+Should the lettering follow a wave or the outline of a part instead of a circle? Switch on {{ui:prop.textPath}} in the text's settings. The text first follows a gentle wave. Click {{ui:inspector.editTextPath}}, or double-click the text, and the line opens in the sketch view with the other bodies around it. Draw it as you like, with straight lines, arcs or curves, and finish the sketch.
+
+![A text that follows its own wavy line, seen from above, with the switch On your own curve turned on in the settings.](shot:text-path)
+
+- It must be a single line, open or closed.
+- The text is centred on the line and reads from left to right. On a closed line it runs clockwise round the outside, its middle at the top.
+- **{{ui:prop.textPathUpright}}:** The letters stay upright instead of leaning along the line.
+- **{{ui:prop.textPathOtherSide}}:** Puts the text on the other side of the line; it then runs in the opposite direction.
+- A text too long for the line gets smaller letters. In tight bends letters can touch or overlap; a wider bend or more {{ui:prop.textSpacing}} helps.
+
+The line stays where it is when you change the words or the letter size. It shows only while the text is selected and is never part of the model.
+
+## Braille
+
+{{ui:shape.braille}} turns text into raised English braille domes that follow ISO 17049. Choose {{ui:braille.grade1}} (default, letter by letter) or {{ui:braille.grade2}} (English UEB contractions, loaded on demand) in {{ui:braille.grade}}. Type one or more lines in {{ui:braille.text}}; capital signs, number signs, letter signs after digits and punctuation are added automatically. You can also paste 6-dot Unicode braille characters (`U+2800`–`U+283F`, with `U+2800` as a blank cell) directly in every mode, alone or mixed with ordinary text. 8-dot patterns (`U+2840`–`U+28FF`) and other unsupported characters are omitted and named right under the field. Text that is already braille in ASCII form (BRF), as a braille translation program or a braille font writes it, goes in with {{ui:braille.gradeAscii}}: each character becomes one cell and nothing is translated.
+
+The dot settings start at the ISO 17049 defaults: 1.5 mm {{ui:braille.dotDiameter}}, 0.5 mm {{ui:braille.dotHeight}}, 2.5 mm {{ui:braille.dotSpacing}}, 6.0 mm {{ui:braille.cellSpacing}} and 10.0 mm {{ui:braille.lineSpacing}}. Changing a value outside the ISO 17049 range shows a quiet hint without blocking you, and {{ui:braille.resetIso}} brings all five back to the standard.
+
+With {{ui:braille.plate}} on (the default), the domes sit on a flat plate (2 mm thick with a 3 mm margin) that you can place onto a model as a last step. Switch {{ui:braille.plate}} off to get only the dots standing on the workplane, ready to drop onto a surface and group with it.
+
+To protect the braille standard, the size handles never stretch the dots: with {{ui:braille.plate}} on, dragging or typing the width or depth changes only the plate along that axis (never smaller than the dot grid, with the dots centred) and the height handle changes only {{ui:braille.plateThickness}}. Editing {{ui:braille.text}} keeps a custom plate size as long as the dots fit and widens or deepens the plate if needed; changing {{ui:braille.margin}} returns to an even border on all four sides. With {{ui:braille.plate}} off, no size handles are shown. Up to 1200 dots the body is an exact CAD solid with spherical domes, so STEP export and edge tools work on it directly.
+
+> **Tip:** Print with a 0.4 mm nozzle and lay the plate flat on the build bed with the dots facing up — that gives the smoothest, most readable domes.

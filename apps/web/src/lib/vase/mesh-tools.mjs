@@ -23,10 +23,10 @@ export function circle(cx, cy, r, n, cw = false, phase = 0) {
 
 const cross = (o, a, b) => (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0])
 
-function inTriangle(p, a, b, c) {
+function inTriangle(p, a, b, c, edgeTol = 0) {
   // Strictly inside or on an edge (not the corners themselves).
   const d1 = cross(a, b, p), d2 = cross(b, c, p), d3 = cross(c, a, p)
-  return d1 >= 0 && d2 >= 0 && d3 >= 0
+  return d1 >= -edgeTol && d2 >= -edgeTol && d3 >= -edgeTol
 }
 
 /**
@@ -49,9 +49,21 @@ export function triangulate(outer, holes = []) {
   // Bring the holes in one after another, the rightmost first.
   holeRings.sort((a, b) => Math.max(...b.map((i) => pts[i][0])) - Math.max(...a.map((i) => pts[i][0])))
   for (const hole of holeRings) poly = bridge(poly, hole, pts)
-  const triangles = earClip(poly, pts)
+  const expected = pts.length + 2 * holeRings.length - 2
+  let triangles = earClip(poly, pts)
   // Complete: a polygon with n points and h holes gives n + 2h - 2 triangles.
-  const complete = triangles.length === pts.length + 2 * holeRings.length - 2
+  // Near-collinear 1-ULP jitter on a flat side can let ear clipping cut across it early and strand a sliver.
+  if (triangles.length !== expected) {
+    let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity
+    for (const [x, y] of pts) {
+      if (x < minX) minX = x; if (x > maxX) maxX = x
+      if (y < minY) minY = y; if (y > maxY) maxY = y
+    }
+    const scale = Math.max(1, maxX - minX, maxY - minY)
+    const fallback = earClip(poly, pts, 1e-9 * scale * scale)
+    if (fallback.length === expected) triangles = fallback
+  }
+  const complete = triangles.length === expected
   return { points: pts, triangles, complete }
 }
 
@@ -70,13 +82,18 @@ function bridge(poly, hole, pts) {
   }
   if (bestEdge < 0) throw new Error('Loch liegt nicht im Vieleck')
   const ea = poly[bestEdge], eb = poly[(bestEdge + 1) % poly.length]
-  let P = pts[ea][0] > pts[eb][0] ? bestEdge : (bestEdge + 1) % poly.length
+  // The ray may end on a corner of the border itself: then that corner is the one the bridge goes to. The other end of
+  // the edge, though further right, may lie behind a part of the border, and a bridge to it would cross it.
+  const onCorner = (i) => pts[i][1] === M[1] && Math.abs(pts[i][0] - bestX) <= 1e-12 * Math.max(1, Math.abs(bestX))
+  const corner = onCorner(ea) ? bestEdge : onCorner(eb) ? (bestEdge + 1) % poly.length : -1
+  let P = corner >= 0 ? corner : pts[ea][0] > pts[eb][0] ? bestEdge : (bestEdge + 1) % poly.length
   const I = [bestX, M[1]]
   // If border points lie in the triangle M-I-P, take the one with the smallest angle to the ray.
   const tri = [M, I, pts[poly[P]]]
   const ccwTri = cross(tri[0], tri[1], tri[2]) >= 0 ? tri : [tri[0], tri[2], tri[1]]
+  // Nothing lies between the hole and a corner the ray ends on: the search is only for an edge it ends on in between.
   let bestAngle = Infinity
-  for (let k = 0; k < poly.length; k++) {
+  if (corner < 0) for (let k = 0; k < poly.length; k++) {
     const q = pts[poly[k]]
     if (k === P || q[0] < M[0]) continue
     if (!inTriangle(q, ccwTri[0], ccwTri[1], ccwTri[2])) continue
@@ -98,7 +115,7 @@ function bridge(poly, hole, pts) {
   return [...poly.slice(0, P + 1), ...holeSeq, poly[P], ...poly.slice(P + 1)]
 }
 
-function earClip(poly, pts) {
+function earClip(poly, pts, edgeTol = 0) {
   // Doubly linked list; only reflex corners can lie inside an ear - so only they are checked.
   const n = poly.length
   const prev = new Int32Array(n), next = new Int32Array(n), alive = new Uint8Array(n).fill(1)
@@ -116,7 +133,7 @@ function earClip(poly, pts) {
       if (r === ka || r === k || r === kc) continue
       const q = P(r)
       if (same(q, a) || same(q, b) || same(q, c)) continue
-      if (inTriangle(q, a, b, c)) return false
+      if (inTriangle(q, a, b, c, edgeTol)) return false
     }
     return true
   }
@@ -262,7 +279,12 @@ export function capWithHoles(ring, z, holes, down, verts, tris, addVertex) {
   // Hole rims turned slightly: then no hole point lies exactly level with another point, which
   // keeps the ear clipping clear of special cases.
   const loops = holes.map((h, k) => (h.points ?? circle(h.cx, h.cy, h.r, LOOP_POINTS, false, 0.1234 + 0.377 * k)).map(([x, y]) => addVertex(x, y, h.z ?? z)))
-  let t = triangulate(kRing.map(xy), loops.map((l) => l.map(xy)))
+  let t
+  try {
+    t = triangulate(kRing.map(xy), loops.map((l) => l.map(xy)))
+  } catch {
+    t = { triangles: [], complete: false }
+  }
   let rim = kRing
   if (!t.complete) {
     // A hole reaches past the inner ring: triangulate directly within the border, without it

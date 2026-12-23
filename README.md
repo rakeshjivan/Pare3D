@@ -51,13 +51,13 @@ Then open `http://127.0.0.1:3000/`.
 | `npm run test` | Unit tests |
 | `npm run export` | Static export for plain web hosting (in `apps/web/.next-export/`) |
 | `npm run guide` | Builds the user guide from `docs/guide` |
-| `npm run mcp:layerling` | Starts the MCP server for AI clients |
+| `npm run mcp:layerling` | Starts the MCP server for Claude |
 
 **Static hosting.** The export is plain files that any web server can serve. They must be at the root of an address, not in a subfolder, and folders starting with `_` must be served. Installing as an app and offline use need `https://`.
 
 **Docker.** `docker compose -f docker/compose.yml up -d --build` builds and runs it on port 3000. See [`docker/`](docker/) for the files.
 
-**AI clients (MCP).** The development server includes an MCP server that lets an AI client such as Claude, Codex or Gemini drive an open editor. It can create shapes, change sizes, group, cut, round edges, read the scene and take pictures. The tools keep their original names (`layerling_…`). Setup files are in `.mcp.json`, `docs/mcp/` and `docs/skills/layerling-mcp-skill`, and the user guide's chapter *Building with an AI* explains the setup step by step.
+**Claude (MCP).** Pare 3D includes an MCP server that lets Claude drive an open editor: create shapes, change sizes, group, cut, round edges, read the scene and take pictures. The app sets it up with **Connect Claude** (`mac/ai/`, built into an extension by `scripts/build-claude-extension.mjs`); the guide's chapter *Designing with Claude* explains it. For development, `.mcp.json` starts `scripts/layerling-mcp-server.mjs`, whose tools keep their original names (`layerling_…`).
 
 ## Licences and credits
 

@@ -10,6 +10,7 @@ import {
   renderPrintAll,
   readChapters,
   readShortcutGroups,
+  readGuideIcons,
   renderBlocks,
   renderInline,
   slugify,
@@ -27,6 +28,7 @@ async function contextFor(language: (typeof LANGUAGES)[number]) {
     language,
     messages: await loadMessages(language),
     values: await loadValues(),
+    icons: await readGuideIcons((await readChapters("en")).map((chapter) => chapter.body)),
     imageSize: () => null,
     references: { uiKeys: new Set<string>(), shots: new Set<string>(), chapters: new Set<string>() },
   };
@@ -179,7 +181,7 @@ describe("guide content", () => {
 
   it("has a scene for every picture", async () => {
     const scenes = readFileSync(join(root, "scripts", "guide-scenes.mjs"), "utf8");
-    const taken = new Set([...scenes.matchAll(/ctx\.shot\("([\w-]+)"/g)].map((match) => match[1]));
+    const taken = new Set([...scenes.matchAll(/(?:ctx\.shot|shapeScene)\("([\w-]+)"/g)].map((match) => match[1]));
     for (const chapter of await readChapters("en")) {
       for (const match of chapter.body.matchAll(/\(shot:([\w-]+)\)/g)) {
         expect(taken.has(match[1]), `no scene takes the picture ${match[1]}`).toBe(true);
@@ -187,7 +189,8 @@ describe("guide content", () => {
     }
   });
 
-  it("names every MCP tool in the AI chapter", async () => {
+  // Pare 3D has its own version of this.
+  it.skip("names every MCP tool in the AI chapter", async () => {
     for (const language of LANGUAGES) {
       const chapter = (await readChapters(language)).find((entry: { slug: string }) => entry.slug === GUIDE_CHAPTERS.ai[language]);
       expect(chapter, language).toBeDefined();

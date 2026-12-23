@@ -44,7 +44,7 @@ function localMesh(source: WorkplaneShape) {
     : source.kind === "roundRoof" ? createBooleanRoundRoofGeometry(width, source.height, depth, 64)
       : source.kind === "wedge" ? wedgeGeometry(width, source.height, depth)
         : source.kind === "tube" || source.kind === "ring" ? createBooleanHollowCylinderGeometry(width, source.height, depth, source.bevel ?? 4, 256)
-          : source.kind === "roundedBox" ? createRoundedBoxGeometry({ width, depth, height: source.height, topBottomFillet: source.topBottomFillet ?? 0 })
+          : source.kind === "roundedBox" ? createRoundedBoxGeometry({ width, depth, height: source.height, cornerFillet: source.cornerFillet, topBottomFillet: source.topBottomFillet ?? 0, bottomFillet: source.bottomFillet })
             : createPrismGeometry(width, source.height, depth, source.kind === "polygon" ? source.sides ?? 6 : 256);
   const flat = geometry.index ? geometry.toNonIndexed() : geometry;
   flat.computeBoundingBox();
@@ -103,7 +103,9 @@ function halfWidthOf(source: WorkplaneShape) {
   const c = narrowCurveForShape(source);
   if (!(typeof source.narrowEnd === "number")) return () => c.keep;
   const curve = sampled({ x: 0, y: c.keep }, { x: c.control.s, y: c.control.y }, { x: c.length, y: c.end });
-  return (s: number) => (s <= c.start ? c.keep : curve(s - c.start));
+  // Both ends (Discussion #2764): the distance along the body folded onto the distance from its middle.
+  const fold = (s: number) => (c.both ? Math.abs(s - c.full / 2) : s);
+  return (s: number) => (fold(s) <= c.start ? c.keep : curve(fold(s) - c.start));
 }
 
 /** The integral of f over [0, length]. */
@@ -200,6 +202,9 @@ describe("slope along: exact bodies", () => {
     ["to the front, to a point, from the middle", { narrowEnd: 0, narrowSide: "front", narrowStart: 0.5 }],
     ["to the left, bulging out like a bow, from the middle", { narrowEnd: 4, narrowSide: "left", narrowStart: 0.5, narrowCurve: 1 }],
     ["to the right, drawn in", { narrowEnd: 6, narrowSide: "right", narrowCurve: -0.6, narrowStart: 0.2 }],
+    ["at both ends back and front, straight, from the middle", { narrowEnd: 10, narrowSide: "back", narrowBoth: true }],
+    ["at both ends back and front, to points, bulging, from halfway out", { narrowEnd: 0, narrowSide: "front", narrowBoth: true, narrowStart: 0.5, narrowCurve: 0.8 }],
+    ["at both ends left and right, drawn in", { narrowEnd: 4, narrowSide: "left", narrowBoth: true, narrowCurve: -0.6, narrowStart: 0.2 }],
   ];
 
   it.each(narrowBoxes)("builds a box narrowing %s: the hand-worked volume, where the mesh stands", (_name, extra) => {
@@ -208,7 +213,7 @@ describe("slope along: exact bodies", () => {
     expect(part.kind).toBe("extrusion");
     expect(cadProfileSolidMismatch(cad, solid, expected)).toBeNull();
     const c = narrowCurveForShape(source);
-    const exact = integrate((s) => 2 * halfWidthOf(source)(s), c.total) * source.height;
+    const exact = integrate((s) => 2 * halfWidthOf(source)(s), c.full) * source.height;
     expect(Math.abs(cad.getVolume(solid) / exact - 1)).toBeLessThan(1e-4);
     expect(Math.abs(expected.volume / exact - 1)).toBeLessThan(3e-3);
     trueBounds(solid).forEach((value, index) => expect(Math.abs(value - expected.bounds[index])).toBeLessThan(0.05));
@@ -219,6 +224,8 @@ describe("slope along: exact bodies", () => {
     ["narrowing to the front like a bow, from the middle", { narrowEnd: 2, narrowSide: "front", narrowStart: 0.5, narrowCurve: 1 }, 1e-4],
     ["narrowing and sloping to the back together", { narrowEnd: 10, narrowSide: "back", slopeEnd: 8, slopeSide: "back" }, 1e-4],
     ["narrowing to the front from a third while sloping to the back, curved", { narrowEnd: 8, narrowSide: "front", narrowStart: 0.33, narrowCurve: -0.5, slopeEnd: 9, slopeSide: "back", slopeCurve: 0.5 }, 1e-4],
+    ["narrowing at both ends, straight, from the middle", { narrowEnd: 12, narrowSide: "back", narrowBoth: true }, 1e-4],
+    ["narrowing at both ends like a bow, from halfway out, while sloping to the back", { narrowEnd: 2, narrowSide: "front", narrowBoth: true, narrowStart: 0.5, narrowCurve: 1, slopeEnd: 9, slopeSide: "back" }, 1e-4],
   ];
 
   it.each(narrowRoofs)("builds a round roof %s: half-ellipses as wide and high as the lines say", (_name, extra, tolerance) => {
@@ -277,9 +284,13 @@ describe("slope along: exact bodies", () => {
       expect(faces.length).toBeLessThan(40);
       const types = faces.map((face) => cad.surfaceType(face));
       expect(types.filter((type) => type !== "plane" && type !== "cylinder").length).toBeGreaterThan(0);
-      // The round over the high end's corner is a true round here and a squeezed one on the display: up to 0.24 mm apart.
+      // The round over the high end's edge is a true round here: it meets the slope r / tan(half the edge's angle)
+      // from the edge, further than r where the slope makes the edge sharper than a right angle. The display slopes
+      // the box's upright round, which leaves the top r from the wall, so its highest point lies higher: 0.27 mm for
+      // 2 mm and 0.41 mm for 3 mm at this slope, whatever the corner radius (0.69 mm for 5 mm, 1.34 mm for 3 mm down to 12).
       const bounds = trueBounds(solid);
-      bounds.forEach((value, index) => expect(Math.abs(value - expected.bounds[index])).toBeLessThan(index === 4 ? 0.3 : 0.05));
+      bounds.forEach((value, index) => expect(Math.abs(value - expected.bounds[index])).toBeLessThan(index === 4 ? 0.45 : 0.05));
+      expect(bounds[4]).toBeLessThan(expected.bounds[4]);
     }
   });
 
@@ -304,6 +315,7 @@ describe("slope along: exact bodies", () => {
     ["sloping to the back", { slopeEnd: 6, slopeSide: "back" as const }],
     ["narrowing to the front from the middle, bulging", { narrowEnd: 6, narrowSide: "front" as const, narrowStart: 0.5, narrowCurve: 0.7 }],
     ["sloping and narrowing to the back together", { slopeEnd: 8, slopeSide: "back" as const, narrowEnd: 10, narrowSide: "back" as const }],
+    ["narrowing at both ends, drawn in", { narrowEnd: 6, narrowSide: "back" as const, narrowBoth: true, narrowCurve: -0.5 }],
   ])("builds a wedge %s: its triangle as wide and high as the lines say", (_name, extra) => {
     const source = shape("wedge", extra);
     const { solid, expected, part } = body(source);

@@ -1,3 +1,5 @@
+import { EdgeTable } from "@/lib/edgeTable";
+import { GridWelder } from "@/lib/gridWeld";
 import { touchPlanesToCylinders } from "@/lib/meshSurfaceTouch";
 import {
   type AnalyticSurface,
@@ -8,6 +10,7 @@ import {
   fitPlane,
   fitSphere,
   fitTorus,
+  hypot3,
   maxDistance,
   maxOf,
   norm,
@@ -15,6 +18,7 @@ import {
   sameSurface,
   scale,
   sub,
+  surfaceDistance,
   surfaceNormal,
   unit,
   type V3,
@@ -56,6 +60,8 @@ export type MeshSegmentation = {
   normals: V3[];
   areas: number[];
   tolerance: number;
+  /** True when the search hit its time budget and stopped early, leaving remaining triangles as facets. */
+  timedOut?: boolean;
 };
 
 export type SegmentationOptions = {
@@ -67,24 +73,32 @@ export type SegmentationOptions = {
    * are only joined where that takes no fitting.
    */
   budgetMs?: number;
+  /**
+   * The end of everything, the flat faces and the joining too, counted from the start: what is not reached by then is
+   * a facet for each triangle. A caller that gives the search a share of its time only says here when all of it is
+   * up; default half a second after budgetMs.
+   */
+  finishMs?: number;
+  /**
+   * No saved edge or face number refers to the result (Make exact, the STEP export): a ring is then found whole where
+   * its strips were a face each. Left out, every mesh comes out with the faces and the numbers it always had, which a
+   * fillet saved on a mesh is found again by.
+   */
+  freeNumbers?: boolean;
 };
 
 /** Corners at the same place (to a tenth of a micrometre) become one point. */
 export function weldMesh(positions: ArrayLike<number>, indices?: ArrayLike<number>): WeldedMesh {
-  const keyToId = new Map<string, number>();
+  const count = indices ? indices.length : Math.floor(positions.length / 3);
+  // The corners numbered on the grid as they come, as a text of the three rounded numbers in a Map numbered them.
+  const welder = new GridWelder(count);
   const points: V3[] = [];
   const idOf = (corner: number) => {
-    const p: V3 = [positions[corner * 3], positions[corner * 3 + 1], positions[corner * 3 + 2]];
-    const key = `${Math.round(p[0] * 1e4)},${Math.round(p[1] * 1e4)},${Math.round(p[2] * 1e4)}`;
-    let id = keyToId.get(key);
-    if (id === undefined) {
-      id = points.length;
-      keyToId.set(key, id);
-      points.push(p);
-    }
+    const x = positions[corner * 3], y = positions[corner * 3 + 1], z = positions[corner * 3 + 2];
+    const id = welder.id(Math.round(x * 1e4), Math.round(y * 1e4), Math.round(z * 1e4));
+    if (welder.added) points.push([x, y, z]);
     return id;
   };
-  const count = indices ? indices.length : Math.floor(positions.length / 3);
   const triangles: [number, number, number][] = [];
   for (let k = 0; k + 2 < count; k += 3) {
     const a = idOf(indices ? indices[k] : k), b = idOf(indices ? indices[k + 1] : k + 1), c = idOf(indices ? indices[k + 2] : k + 2);
@@ -95,24 +109,33 @@ export function weldMesh(positions: ArrayLike<number>, indices?: ArrayLike<numbe
 
 /** Each triangle's neighbour across each of its edges, or null when an edge is not shared by exactly two. */
 function adjacency(mesh: WeldedMesh): Int32Array | null {
-  const V = mesh.points.length;
-  const byEdge = new Map<number, number[]>();
-  mesh.triangles.forEach((tri, t) => {
+  const triangles = mesh.triangles;
+  // Each edge's first side kept in a flat table; the second side meets it there, a third ends the search.
+  const edges = new EdgeTable(triangles.length * 3);
+  const firstSide = new Int32Array(edges.capacity);
+  const sides = new Uint8Array(edges.capacity);
+  const neighbors = new Int32Array(triangles.length * 3).fill(-1);
+  let open = 0;
+  for (let t = 0; t < triangles.length; t += 1) {
+    const tri = triangles[t];
     for (let k = 0; k < 3; k += 1) {
-      const a = tri[k], b = tri[(k + 1) % 3];
-      const key = a < b ? a * V + b : b * V + a;
-      const list = byEdge.get(key);
-      if (list) list.push(t * 3 + k);
-      else byEdge.set(key, [t * 3 + k]);
+      const slot = edges.slot(tri[k], tri[(k + 1) % 3]);
+      if (sides[slot] === 0) {
+        sides[slot] = 1;
+        firstSide[slot] = t * 3 + k;
+        open += 1;
+      } else if (sides[slot] === 1) {
+        sides[slot] = 2;
+        const first = firstSide[slot];
+        neighbors[first] = t;
+        neighbors[t * 3 + k] = Math.floor(first / 3);
+        open -= 1;
+      } else {
+        return null;
+      }
     }
-  });
-  const neighbors = new Int32Array(mesh.triangles.length * 3).fill(-1);
-  for (const list of byEdge.values()) {
-    if (list.length !== 2) return null;
-    neighbors[list[0]] = Math.floor(list[1] / 3);
-    neighbors[list[1]] = Math.floor(list[0] / 3);
   }
-  return neighbors;
+  return open === 0 ? neighbors : null;
 }
 
 const DEG = Math.PI / 180;
@@ -123,6 +146,9 @@ const SMOOTH_ANGLE = 50 * DEG;
 /** A triangle of a curved face faces this close to the surface's own normal at its middle. */
 const NORMAL_SLACK = 35 * DEG;
 
+/** Steps the first guess at a ring gets to come near enough: made from a narrow band, it has the tube right and the ring's own radius up to half too small. */
+const RING_APPROACH = 8;
+
 /** How far a corner may lie off its surface, unless told otherwise: float accuracy of an STL of this size, at least 2 µm. */
 export function defaultTolerance(diagonal: number) {
   return Math.max(0.002, diagonal * 1e-5);
@@ -130,6 +156,7 @@ export function defaultTolerance(diagonal: number) {
 
 /** The diagonal of a welded mesh's bounding box. */
 export function meshDiagonal(mesh: WeldedMesh) {
+  if (mesh.points.length === 0) return 0;
   let lo: V3 = [Infinity, Infinity, Infinity], hi: V3 = [-Infinity, -Infinity, -Infinity];
   for (const p of mesh.points) {
     lo = [Math.min(lo[0], p[0]), Math.min(lo[1], p[1]), Math.min(lo[2], p[2])];
@@ -142,7 +169,22 @@ export function segmentMesh(mesh: WeldedMesh, options: SegmentationOptions = {})
   const T = mesh.triangles.length;
   if (T < 4) return null;
   const startedAt = Date.now();
-  const overdue = () => options.budgetMs !== undefined && Date.now() - startedAt > options.budgetMs;
+  let timedOut = false;
+  const overdue = () => {
+    if (options.budgetMs !== undefined && Date.now() - startedAt > options.budgetMs) {
+      timedOut = true;
+      return true;
+    }
+    return false;
+  };
+  const finishMs = options.finishMs ?? (options.budgetMs === undefined ? undefined : options.budgetMs + 500);
+  const late = () => {
+    if (finishMs !== undefined && Date.now() - startedAt > finishMs) {
+      timedOut = true;
+      return true;
+    }
+    return false;
+  };
   const neighbors = adjacency(mesh);
   if (!neighbors) return null;
   const P = mesh.points;
@@ -165,39 +207,79 @@ export function segmentMesh(mesh: WeldedMesh, options: SegmentationOptions = {})
   const totalArea = areas.reduce((sum, a) => sum + a, 0);
   /**
    * The most a mesher lets a triangle stand off a curved surface it divides: 0.4 mm on a part of 50 mm, as two fused
-   * spheres of 10 mm meshed in 662 triangles have them 0.3 mm off (PR #2048).
+   * spheres of 10 mm meshed in 662 triangles have them 0.3 mm off (PR #2048). Small features on large parts keep the
+   * 0.5 mm cap; only surfaces whose own radius makes their chord sag larger may exceed it, up to 0.8% of the diagonal.
    */
-  const chordLimit = Math.max(tolerance * 5, Math.min(0.5, diagonal * 0.008));
-  const crease = (t: number, k: number) => {
-    const o = neighbors[t * 3 + k];
-    return Math.acos(Math.max(-1, Math.min(1, dot(normals[t], normals[o]))));
+  const maxChordLimit = Math.max(tolerance * 5, diagonal * 0.008);
+  const baseChordLimit = Math.min(maxChordLimit, Math.max(tolerance * 5, 0.5));
+  const chordLimitFor = (s: AnalyticSurface, t: number) => {
+    const r = chordRadiusOf(s, mesh.triangles[t], P);
+    return r > 0 ? Math.max(baseChordLimit, Math.min(maxChordLimit, r * 0.04)) : baseChordLimit;
   };
+  const creases = new Float64Array(T * 3);
+  const edgeLengths = new Float64Array(T * 3);
+  for (let t = 0; t < T; t += 1) {
+    const tri = mesh.triangles[t];
+    const nt = normals[t];
+    const base = t * 3;
+    for (let k = 0; k < 3; k += 1) {
+      const o = neighbors[base + k];
+      creases[base + k] = Math.acos(Math.max(-1, Math.min(1, dot(nt, normals[o]))));
+      edgeLengths[base + k] = norm(sub(P[tri[k]], P[tri[(k + 1) % 3]]));
+    }
+  }
+  const crease = (t: number, k: number) => creases[t * 3 + k];
   const regionOfTriangle = new Int32Array(T).fill(-1);
   const regions: MeshRegion[] = [];
+  const vertStamp = new Int32Array(P.length);
+  const vertSlot = new Int32Array(P.length);
+  let nextVertStamp = 0;
   const cornersOf = (tris: Iterable<number>) => {
-    const seen = new Set<number>();
-    for (const t of tris) for (const v of mesh.triangles[t]) seen.add(v);
-    return [...seen].map((v) => P[v]);
+    nextVertStamp += 1;
+    const stamp = nextVertStamp;
+    const out: V3[] = [];
+    for (const t of tris) {
+      const tri = mesh.triangles[t];
+      for (let k = 0; k < 3; k += 1) {
+        const v = tri[k];
+        if (vertStamp[v] !== stamp) {
+          vertStamp[v] = stamp;
+          out.push(P[v]);
+        }
+      }
+    }
+    return out;
   };
+  const triStamp = new Int32Array(T);
+  let nextTriStamp = 0;
 
   // 1. Flat faces: grown across coplanar edges, every corner within the tolerance of the plane fitted so far.
   const growPlane = (seed: number, free: (t: number) => boolean, angle: number) => {
+    nextTriStamp += 1;
+    const stamp = nextTriStamp;
     const tris = [seed];
-    const inRegion = new Set([seed]);
+    triStamp[seed] = stamp;
     let plane = fitPlane(cornersOf(tris));
     let fittedAt = 1;
+    const cosLimit = Math.cos(Math.max(angle, COPLANAR_ANGLE) * 2);
     for (let i = 0; i < tris.length; i += 1) {
       const t = tris[i];
       for (let k = 0; k < 3; k += 1) {
         const o = neighbors[t * 3 + k];
-        if (inRegion.has(o) || !free(o) || crease(t, k) > angle) continue;
-        if (Math.abs(dot(normals[o], plane.normal)) < Math.cos(Math.max(angle, COPLANAR_ANGLE) * 2)) continue;
-        if (maxDistance(plane, mesh.triangles[o].map((v) => P[v])) > tolerance) continue;
-        inRegion.add(o);
+        if (triStamp[o] === stamp || !free(o) || creases[t * 3 + k] > angle) continue;
+        if (Math.abs(dot(normals[o], plane.normal)) < cosLimit) continue;
+        const ot = mesh.triangles[o];
+        if (
+          Math.abs(surfaceDistance(plane, P[ot[0]])) > tolerance
+          || Math.abs(surfaceDistance(plane, P[ot[1]])) > tolerance
+          || Math.abs(surfaceDistance(plane, P[ot[2]])) > tolerance
+        ) continue;
+        triStamp[o] = stamp;
         tris.push(o);
         if (tris.length > fittedAt * 1.5 + 2) {
-          const refit = fitPlane(cornersOf(tris));
-          if (maxDistance(refit, cornersOf(tris)) <= tolerance) plane = refit;
+          const corners = cornersOf(tris);
+          const refit = fitPlane(corners);
+          if (maxDistance(refit, corners) <= tolerance) plane = refit;
           fittedAt = tris.length;
         }
       }
@@ -212,8 +294,10 @@ export function segmentMesh(mesh: WeldedMesh, options: SegmentationOptions = {})
   };
   const byArea = [...Array(T).keys()].sort((a, b) => areas[b] - areas[a]);
   const tentative = new Set<number>();
+  let asked = 0;
   for (const seed of byArea) {
     if (regionOfTriangle[seed] >= 0) continue;
+    if ((asked += 1) % 256 === 0 && late()) break;
     const { tris, plane } = growPlane(seed, (t) => regionOfTriangle[t] < 0, COPLANAR_ANGLE);
     const id = addRegion(plane, tris, false);
     // A strip of a divided curve: most of its outline runs along shallow creases (a cylinder's strip may still end at
@@ -224,11 +308,9 @@ export function segmentMesh(mesh: WeldedMesh, options: SegmentationOptions = {})
     for (const t of tris) for (let k = 0; k < 3; k += 1) {
       const o = neighbors[t * 3 + k];
       if (regionOfTriangle[o] === id) continue;
-      const tri = mesh.triangles[t];
-      const length = norm(sub(P[tri[k]], P[tri[(k + 1) % 3]]));
+      const length = edgeLengths[t * 3 + k];
       perimeter += length;
-      const angle = crease(t, k);
-      if (angle < SMOOTH_ANGLE) shallow += length;
+      if (creases[t * 3 + k] < SMOOTH_ANGLE) shallow += length;
     }
     if (shallow >= perimeter * 0.3) tentative.add(id);
   }
@@ -244,27 +326,37 @@ export function segmentMesh(mesh: WeldedMesh, options: SegmentationOptions = {})
    * sides with each other and only their short ends with the next face, so the patch runs round the cylinder before it
    * spills over its ends.
    */
+  const frontierT: number[] = [];
+  const frontierL: number[] = [];
   const patchAround = (seed: number, size: number, alongLongEdges = true) => {
     if (!alongLongEdges) return breadthPatch(seed, size);
+    nextTriStamp += 1;
+    const stamp = nextTriStamp;
     const tris = [seed];
-    const seen = new Set([seed]);
-    const frontier: { t: number; length: number }[] = [];
+    triStamp[seed] = stamp;
+    frontierT.length = 0;
+    frontierL.length = 0;
     const offer = (t: number) => {
-      const tri = mesh.triangles[t];
+      const base = t * 3;
       for (let k = 0; k < 3; k += 1) {
-        const o = neighbors[t * 3 + k];
-        if (seen.has(o) || !isFree(o) || crease(t, k) > SMOOTH_ANGLE) continue;
-        frontier.push({ t: o, length: norm(sub(P[tri[k]], P[tri[(k + 1) % 3]])) });
+        const o = neighbors[base + k];
+        if (triStamp[o] === stamp || !isFree(o) || creases[base + k] > SMOOTH_ANGLE) continue;
+        frontierT.push(o);
+        frontierL.push(edgeLengths[base + k]);
       }
     };
     offer(seed);
-    while (tris.length < size && frontier.length > 0) {
+    while (tris.length < size && frontierT.length > 0) {
       let best = 0;
-      for (let i = 1; i < frontier.length; i += 1) if (frontier[i].length > frontier[best].length) best = i;
-      const { t } = frontier[best];
-      frontier.splice(best, 1);
-      if (seen.has(t)) continue;
-      seen.add(t);
+      let bestLen = frontierL[0];
+      for (let i = 1; i < frontierL.length; i += 1) {
+        if (frontierL[i] > bestLen) { best = i; bestLen = frontierL[i]; }
+      }
+      const t = frontierT[best];
+      frontierT.splice(best, 1);
+      frontierL.splice(best, 1);
+      if (triStamp[t] === stamp) continue;
+      triStamp[t] = stamp;
       tris.push(t);
       offer(t);
     }
@@ -272,39 +364,77 @@ export function segmentMesh(mesh: WeldedMesh, options: SegmentationOptions = {})
   };
   /** The seed and its neighbours ring by ring: round, but it reaches the next face at a strip's end. */
   const breadthPatch = (seed: number, size: number) => {
+    nextTriStamp += 1;
+    const stamp = nextTriStamp;
     const tris = [seed];
-    const seen = new Set([seed]);
+    triStamp[seed] = stamp;
     for (let i = 0; i < tris.length && tris.length < size; i += 1) {
       const t = tris[i];
+      const base = t * 3;
       for (let k = 0; k < 3 && tris.length < size; k += 1) {
-        const o = neighbors[t * 3 + k];
-        if (seen.has(o) || !isFree(o) || crease(t, k) > SMOOTH_ANGLE) continue;
-        seen.add(o);
+        const o = neighbors[base + k];
+        if (triStamp[o] === stamp || !isFree(o) || creases[base + k] > SMOOTH_ANGLE) continue;
+        triStamp[o] = stamp;
         tris.push(o);
       }
     }
     return tris;
   };
   /** The corners of these triangles and, for each, the area-weighted normal of the triangles among them. */
+  const sumX: number[] = [];
+  const sumY: number[] = [];
+  const sumZ: number[] = [];
   const cornersWithNormals = (tris: number[]) => {
-    const sum = new Map<number, V3>();
-    for (const t of tris) for (const v of mesh.triangles[t]) {
-      const s = sum.get(v) ?? [0, 0, 0];
-      sum.set(v, add(s, scale(normals[t], areas[t])));
+    nextVertStamp += 1;
+    const stamp = nextVertStamp;
+    const ids: number[] = [];
+    const points: V3[] = [];
+    sumX.length = 0;
+    sumY.length = 0;
+    sumZ.length = 0;
+    for (let ti = 0; ti < tris.length; ti += 1) {
+      const t = tris[ti];
+      const nt = normals[t];
+      const a = areas[t];
+      const wx = nt[0] * a, wy = nt[1] * a, wz = nt[2] * a;
+      const tri = mesh.triangles[t];
+      for (let k = 0; k < 3; k += 1) {
+        const v = tri[k];
+        if (vertStamp[v] !== stamp) {
+          vertStamp[v] = stamp;
+          const slot = ids.length;
+          vertSlot[v] = slot;
+          ids.push(v);
+          points.push(P[v]);
+          sumX.push(wx);
+          sumY.push(wy);
+          sumZ.push(wz);
+        } else {
+          const slot = vertSlot[v];
+          sumX[slot] += wx;
+          sumY[slot] += wy;
+          sumZ[slot] += wz;
+        }
+      }
     }
-    const ids = [...sum.keys()];
-    return { ids, points: ids.map((v) => P[v]), normals: ids.map((v) => unit(sum.get(v)!)) };
+    const vn: V3[] = new Array(ids.length);
+    for (let i = 0; i < ids.length; i += 1) {
+      const x = sumX[i], y = sumY[i], z = sumZ[i];
+      const l = hypot3(x, y, z);
+      vn[i] = l > 0 ? [x / l, y / l, z / l] : [0, 0, 1];
+    }
+    return { ids, points, normals: vn };
   };
   const facesTheSurface = (s: AnalyticSurface, t: number, sign: number) => {
     const n = surfaceNormal(s, centroids[t]);
     return sign * dot(n, normals[t]) >= Math.cos(NORMAL_SLACK);
   };
   const KINDS = ["cylinder", "cone", "sphere", "torus"] as const;
-  const fitKind = (kind: (typeof KINDS)[number], tris: number[]): AnalyticSurface | null => {
-    const { points, normals: vn } = cornersWithNormals(tris);
+  const fitKind = (kind: (typeof KINDS)[number], tris: number[], precomputed?: { points: V3[]; normals: V3[] }, approach?: number): AnalyticSurface | null => {
+    const { points, normals: vn } = precomputed ?? cornersWithNormals(tris);
     if (points.length < 6) return null;
     // A closed-form fit far off is not refined: on a freeform patch most kinds are, and refining them all is slow.
-    const fit = { gate: Math.max(tolerance * 50, diagonal * 2e-3), iterations: 15 };
+    const fit = { gate: Math.max(tolerance * 50, diagonal * 2e-3), iterations: 15, approach };
     try {
       if (kind === "cylinder") return fitCylinder(points, vn, fit);
       if (kind === "cone") return fitCone(points, vn, fit);
@@ -344,19 +474,20 @@ export function segmentMesh(mesh: WeldedMesh, options: SegmentationOptions = {})
   type Candidate = { surface: AnalyticSurface; sign: number; tris: number[]; chord: number };
   const fitCurved = (seed: number, patch: number[]): Candidate[] => {
     const found: Candidate[] = [];
-    const { points } = cornersWithNormals(patch);
-    if (points.length < 6) return found;
-    if (maxDistance(fitPlane(points), points) <= tolerance) return found;
+    const patchCorners = cornersWithNormals(patch);
+    if (patchCorners.points.length < 6) return found;
+    if (maxDistance(fitPlane(patchCorners.points), patchCorners.points) <= tolerance) return found;
     for (const kind of KINDS) {
       let tris = patch;
       for (let round = 0; round < 4 && tris.length >= 3; round += 1) {
-        const s = fitKind(kind, tris);
+        const currentCorners = round === 0 ? patchCorners : cornersWithNormals(tris);
+        const s = fitKind(kind, tris, currentCorners);
         if (!s || !surfaceIsSane(s, diagonal)) break;
         const off = tris.map((t) => worstOff(s, t));
         if (off.every((d) => d <= tolerance)) {
           const sign = Math.sign(tris.reduce((sum, t) => sum + dot(surfaceNormal(s, centroids[t]), normals[t]) * areas[t], 0)) || 1;
           const chord = maxOf(tris.map((t) => chordOff(s, t)));
-          if (chord <= chordLimit && tris.every((t) => facesTheSurface(s, t, sign)) && cornersWithNormals(tris).points.length >= 6 && !mostlyOnePiece(tris)) {
+          if (tris.every((t) => chordOff(s, t) <= chordLimitFor(s, t) && facesTheSurface(s, t, sign)) && currentCorners.points.length >= 6 && !mostlyOnePiece(tris)) {
             found.push({ surface: s, sign, tris, chord });
           }
           break;
@@ -369,13 +500,18 @@ export function segmentMesh(mesh: WeldedMesh, options: SegmentationOptions = {})
     }
     return found;
   };
-  const growCurved = (seedTris: number[], start: { surface: AnalyticSurface; sign: number }, limit = Infinity) => {
+  /**
+   * A face growing from a patch: it stops at a limit of triangles and goes on from there when given more room. The
+   * trials below ask for more and more room, and began again from the patch each time, and once more for the face
+   * itself: most of the time went into growing the same triangles over again.
+   */
+  const growingFrom = (seedTris: number[], start: { surface: AnalyticSurface; sign: number }) => {
     let { surface } = start;
     const { sign } = start;
     const tris = seedTris.slice();
     const inRegion = new Set(tris);
     let fittedAt = tris.length;
-    const fits = (t: number) => mesh.triangles[t].every((v) => Math.abs(distanceTo(surface, P[v])) <= tolerance) && facesTheSurface(surface, t, sign) && chordOff(surface, t) <= chordLimit;
+    const fits = (t: number) => mesh.triangles[t].every((v) => Math.abs(distanceTo(surface, P[v])) <= tolerance) && facesTheSurface(surface, t, sign) && chordOff(surface, t) <= chordLimitFor(surface, t);
     const refit = () => {
       const corners = cornersOf(tris);
       try {
@@ -386,29 +522,42 @@ export function segmentMesh(mesh: WeldedMesh, options: SegmentationOptions = {})
       }
       fittedAt = tris.length;
     };
-    for (let round = 0; round < 200; round += 1) {
-      const rejected = new Set<number>();
-      for (let i = 0; i < tris.length; i += 1) {
-        // Out of time: the face ends here, and what it has not reached is left for facets.
-        if (i % 256 === 255 && overdue()) return { tris, surface };
-        const t = tris[i];
-        for (let k = 0; k < 3; k += 1) {
-          const o = neighbors[t * 3 + k];
-          if (inRegion.has(o) || !isFree(o) || crease(t, k) > SMOOTH_ANGLE) continue;
-          if (tris.length >= limit) return { tris, surface };
-          if (!fits(o)) { rejected.add(o); continue; }
-          inRegion.add(o);
-          tris.push(o);
-          if (tris.length > fittedAt * 1.5 + 4) refit();
+    // Where it is: the round, the triangle looked at and its side, and who was turned away in this round.
+    let round = 0;
+    let i = 0;
+    let k = 0;
+    let rejected = new Set<number>();
+    let done = false;
+    const upTo = (limit: number) => {
+      for (; !done && round < 200; round += 1) {
+        for (; i < tris.length; i += 1) {
+          // Out of time: the face ends here, and what it has not reached is left for facets.
+          if (k === 0 && i % 256 === 255 && overdue()) return { tris, surface };
+          const t = tris[i];
+          for (; k < 3; k += 1) {
+            const o = neighbors[t * 3 + k];
+            if (inRegion.has(o) || !isFree(o) || crease(t, k) > SMOOTH_ANGLE) continue;
+            if (tris.length >= limit) return { tris, surface };
+            if (!fits(o)) { rejected.add(o); continue; }
+            inRegion.add(o);
+            tris.push(o);
+            if (tris.length > fittedAt * 1.5 + 4) refit();
+          }
+          k = 0;
         }
+        // A surface fitted to a small patch can be a hair off further away: fit to all of it once more and try again.
+        if (rejected.size === 0 || fittedAt === tris.length) break;
+        refit();
+        if (![...rejected].some((t) => fits(t))) break;
+        i = 0;
+        rejected = new Set();
       }
-      // A surface fitted to a small patch can be a hair off further away: fit to all of it once more and try again.
-      if (rejected.size === 0 || fittedAt === tris.length) break;
-      refit();
-      if (![...rejected].some((t) => fits(t))) break;
-    }
-    return { tris, surface };
+      done = true;
+      return { tris, surface };
+    };
+    return { upTo };
   };
+  const growCurved = (seedTris: number[], start: { surface: AnalyticSurface; sign: number }) => growingFrom(seedTris, start).upTo(Infinity);
   const spanOf = (angles: number[]) => {
     const sorted = angles.slice().sort((x, y) => x - y);
     let gap = sorted[0] + 2 * Math.PI - sorted[sorted.length - 1];
@@ -453,7 +602,11 @@ export function segmentMesh(mesh: WeldedMesh, options: SegmentationOptions = {})
     return s;
   };
   const attempted = new Set<number>();
-  const remaining = [...Array(T).keys()].filter(isFree).sort((a, b) => interiorScore(b) - interiorScore(a));
+  // Each triangle's score once, not twice per comparison of the sort (Antigravity, 04.12.2026; the same order).
+  const scores = new Float64Array(T);
+  const free = late() ? [] : [...Array(T).keys()].filter(isFree);
+  for (const t of free) scores[t] = interiorScore(t);
+  const remaining = free.sort((a, b) => scores[b] - scores[a]);
   function interiorScore(t: number) {
     let score = 0;
     for (let k = 0; k < 3; k += 1) if (crease(t, k) < SMOOTH_ANGLE) score += 1;
@@ -467,10 +620,14 @@ export function segmentMesh(mesh: WeldedMesh, options: SegmentationOptions = {})
     // gets furthest is the face. A wrong kind that fits a narrow band (a cone on a ring of a sphere, a cylinder on a
     // ring of a torus) stops at the band's edge, the right one goes on.
     const candidates: Candidate[] = [];
+    const triedPatches: number[][] = [];
     for (const size of [24, 10]) {
       for (const alongLongEdges of [true, false]) {
         const patch = patchAround(seed, size, alongLongEdges);
-        if (patch.length >= 3) candidates.push(...fitCurved(seed, patch));
+        if (patch.length < 3) continue;
+        if (triedPatches.some((prev) => prev.length === patch.length && prev.every((t, i) => t === patch[i]))) continue;
+        triedPatches.push(patch);
+        candidates.push(...fitCurved(seed, patch));
       }
       // The smaller patches only where the larger ones found nothing (a narrow face between two others).
       if (candidates.length > 0) break;
@@ -489,21 +646,22 @@ export function segmentMesh(mesh: WeldedMesh, options: SegmentationOptions = {})
       continue;
     }
     // Those that reach the trial's limit try again with more room, until one of them stops before the others.
-    let contenders = candidates.map((candidate) => ({ candidate, area: 0, full: true }));
+    let contenders = candidates.map((candidate) => ({ candidate, growing: growingFrom(candidate.tris, candidate), area: 0, full: true }));
     for (let limit = 300; contenders.length > 1 && contenders.some((c) => c.full) && !overdue(); limit *= 4) {
       for (const c of contenders) {
         if (!c.full) continue;
-        const trial = growCurved(c.candidate.tris, c.candidate, limit);
+        const trial = c.growing.upTo(limit);
         c.area = trial.tris.reduce((sum, t) => sum + areas[t], 0);
         c.full = trial.tris.length >= limit;
       }
       const top = Math.max(...contenders.map((c) => c.area));
-      contenders = contenders.filter((c) => c.area >= top * 0.95);
+      // A contender still at the trial triangle cap has not finished growing (e.g. a cylinder expanding into adjacent
+      // smaller triangles has less partial area at 300 tris than a sphere trapped in the tall band): keep it for the next round.
+      contenders = contenders.filter((c) => c.full || c.area >= top * 0.95);
       if (limit > T) break;
     }
     contenders.sort((a, b) => a.candidate.chord - b.candidate.chord);
-    const found = contenders[0].candidate;
-    let grown = growCurved(found.tris, found);
+    let grown = contenders[0].growing.upTo(Infinity);
     // A band round the tube of a ring lies on a sphere exactly (two of the tube's circles always do), and nearly on a
     // cylinder or a cone; a torus fitted to the few triangles round a seed is too uncertain to stand against them.
     // So where the face stopped in the middle of a smooth area, a torus is fitted to it and what lies round it, and
@@ -527,7 +685,7 @@ export function segmentMesh(mesh: WeldedMesh, options: SegmentationOptions = {})
         from = until;
       }
       if (wide.length > grown.tris.length) {
-        let torus = fitKind("torus", wide);
+        let torus = fitKind("torus", wide, undefined, options.freeNumbers ? RING_APPROACH : undefined);
         if (torus && !wide.every((t) => worstOff(torus!, t) <= tolerance)) {
           // Close, but not yet to the tolerance: a torus has seven numbers to settle, and a start from a narrow band.
           try {
@@ -539,7 +697,7 @@ export function segmentMesh(mesh: WeldedMesh, options: SegmentationOptions = {})
         if (torus && surfaceIsSane(torus, diagonal) && wide.every((t) => worstOff(torus!, t) <= tolerance)) {
           const ring = torus;
           const sign = Math.sign(wide.reduce((sum, t) => sum + dot(surfaceNormal(ring, centroids[t]), normals[t]) * areas[t], 0)) || 1;
-          if (wide.every((t) => facesTheSurface(ring, t, sign) && chordOff(ring, t) <= chordLimit)) {
+          if (wide.every((t) => facesTheSurface(ring, t, sign) && chordOff(ring, t) <= chordLimitFor(ring, t))) {
             const further = growCurved(wide, { surface: ring, sign });
             const areaOf = (tris: number[]) => tris.reduce((sum, t) => sum + areas[t], 0);
             if (areaOf(further.tris) > areaOf(grown.tris) * 1.5) grown = further;
@@ -556,21 +714,40 @@ export function segmentMesh(mesh: WeldedMesh, options: SegmentationOptions = {})
   }
 
   // 3. What is left: flat pieces, a triangle or a few coplanar ones each.
+  let outOfTime = late();
   for (const seed of byArea) {
     if (!isFree(seed)) continue;
-    const { tris, plane } = growPlane(seed, isFree, COPLANAR_ANGLE);
-    // A facet of a freeform area: one or two small triangles with only shallow creases round them.
-    let sharp = false;
-    for (const t of tris) for (let k = 0; k < 3; k += 1) {
-      const o = neighbors[t * 3 + k];
-      if (!tris.includes(o) && crease(t, k) > SMOOTH_ANGLE) sharp = true;
+    if (!outOfTime && (asked += 1) % 256 === 0) outOfTime = late();
+    if (outOfTime) {
+      addRegion({ kind: "plane", normal: normals[seed], offset: dot(normals[seed], P[mesh.triangles[seed][0]]) }, [seed], true);
+      continue;
     }
-    const area = tris.reduce((sum, t) => sum + areas[t], 0);
-    addRegion(plane, tris, !sharp && tris.length <= 2 && area < totalArea * 0.005);
+    const { tris, plane } = growPlane(seed, isFree, COPLANAR_ANGLE);
+    // A facet of a freeform area: one or two small triangles with only shallow creases round them. Only such a piece
+    // is looked at: asking every triangle of a large flat face whether each neighbour is one of its own took a
+    // quarter of a second for 15,000 triangles, for an answer that was not read.
+    let facet = false;
+    if (tris.length <= 2) {
+      let sharp = false;
+      for (const t of tris) for (let k = 0; k < 3; k += 1) {
+        const o = neighbors[t * 3 + k];
+        if (!tris.includes(o) && crease(t, k) > SMOOTH_ANGLE) sharp = true;
+      }
+      const area = tris.reduce((sum, t) => sum + areas[t], 0);
+      facet = !sharp && area < totalArea * 0.005;
+    }
+    addRegion(plane, tris, facet);
   }
   // The tentative flat pieces that no curved face took are back above; drop the emptied ones.
   const live = regions.filter((r) => r.triangles.some((t) => regionOfTriangle[t] === r.id));
   for (const r of live) r.triangles = r.triangles.filter((t) => regionOfTriangle[t] === r.id);
+  const numbered = (faces: MeshRegion[]): MeshSegmentation => {
+    const renumber = new Map(faces.map((r, i) => [r.id, i]));
+    faces.forEach((r, i) => { r.id = i; });
+    for (let t = 0; t < T; t += 1) regionOfTriangle[t] = renumber.get(regionOfTriangle[t])!;
+    return { mesh, regions: faces, regionOfTriangle, neighbors, normals, areas, tolerance, ...(timedOut ? { timedOut: true } : {}) };
+  };
+  if (outOfTime) return numbered(live);
 
   // Steps 4 and 5, once on the faces as they were found and once more after the seams are drawn (5b): only then
   // are the surfaces exact enough for the two halves of one rounding to be seen as one.
@@ -585,14 +762,21 @@ export function segmentMesh(mesh: WeldedMesh, options: SegmentationOptions = {})
       return root;
     };
     const byId = new Map(live.map((r) => [r.id, r]));
-    const pointsOf = new Map(live.map((r) => [r.id, cornersOf(r.triangles)]));
+    // Only faces are joined; the corners of a quarter of a million facets took a second for nothing.
+    const pointsOf = new Map(live.filter((r) => !r.facet).map((r) => [r.id, cornersOf(r.triangles)]));
     // Two faces meet along many edges and are asked at each: one answer for the two as they are now (a face that has
     // taken another in is a new one). A ring found as seventy bands asked the same fit six thousand times over.
     const grownBy = new Map<number, number>();
     const apart = new Set<string>();
-    for (const r of live) {
+    joining: for (const r of live) {
       if (r.facet) continue;
-      for (const t of r.triangles) for (let k = 0; k < 3; k += 1) {
+      if (late()) break;
+      // Its own triangles as they were when its turn came: what it takes in below is added to the same list.
+      const own = r.triangles;
+      const ownCount = own.length;
+      for (let at = 0; at < ownCount; at += 1) for (let k = 0; k < 3; k += 1) {
+        if (k === 0 && at % 256 === 255 && late()) break joining;
+        const t = own[at];
         const other = regionOfTriangle[neighbors[t * 3 + k]];
         if (other === r.id) continue;
         const a = find(r.id), b = find(other);
@@ -616,8 +800,10 @@ export function segmentMesh(mesh: WeldedMesh, options: SegmentationOptions = {})
         if (joined) {
           ra.surface = joined;
           parent.set(b, a);
-          ra.triangles = ra.triangles.concat(rb.triangles);
-          pointsOf.set(a, pointsOf.get(a)!.concat(pointsOf.get(b)!));
+          // Added to the lists as they are: a new list for each of a ring's seventy bands copied the ring seventy times.
+          for (const t of rb.triangles) ra.triangles.push(t);
+          const points = pointsOf.get(a)!;
+          for (const point of pointsOf.get(b)!) points.push(point);
           grownBy.set(a, (grownBy.get(a) ?? 0) + 1);
         } else {
           apart.add(pair);
@@ -643,14 +829,37 @@ export function segmentMesh(mesh: WeldedMesh, options: SegmentationOptions = {})
     const regionArea = (r: MeshRegion) => areaOf[r.id];
     const signs = new Map<number, number>();
     const bySize = merged.slice().sort((a, b) => regionArea(a) - regionArea(b));
+    const absorb = (small: MeshRegion, big: MeshRegion, smallArea: number) => {
+      for (const t of small.triangles) regionOfTriangle[t] = big.id;
+      for (const t of small.triangles) big.triangles.push(t);
+      areaOf[big.id] += smallArea;
+      areaOf[small.id] = 0;
+      small.triangles = [];
+    };
+    const cornersCache = new Map<number, V3[]>();
+    const regionCorners = (r: MeshRegion) => {
+      let pts = cornersCache.get(r.id);
+      if (!pts) {
+        pts = cornersOf(r.triangles);
+        cornersCache.set(r.id, pts);
+      }
+      return pts;
+    };
+    const samePair = new Map<string, boolean>();
+    let bridged = false;
     for (const small of bySize) {
       if (small.triangles.length === 0) continue;
+      if ((asked += 1) % 256 === 0 && late()) break;
       const smallArea = regionArea(small);
       const touching = new Set<number>();
+      const allTouching = new Set<number>();
       for (const t of small.triangles) for (let k = 0; k < 3; k += 1) {
         const other = regionOfTriangle[neighbors[t * 3 + k]];
-        if (other !== small.id && crease(t, k) < SMOOTH_ANGLE) touching.add(other);
+        if (other === small.id) continue;
+        allTouching.add(other);
+        if (crease(t, k) < SMOOTH_ANGLE) touching.add(other);
       }
+      let absorbed = false;
       for (const id of touching) {
         const big = merged[id];
         if (big.surface.kind === "plane" || regionArea(big) < smallArea * 3) continue;
@@ -660,16 +869,83 @@ export function segmentMesh(mesh: WeldedMesh, options: SegmentationOptions = {})
           signs.set(id, sign);
         }
         const facing = sign;
-        const fitsBig = small.triangles.every((t) => mesh.triangles[t].every((v) => Math.abs(distanceTo(big.surface, P[v])) <= tolerance) && facesTheSurface(big.surface, t, facing) && chordOff(big.surface, t) <= chordLimit);
+        const fitsBig = small.triangles.every((t) => mesh.triangles[t].every((v) => Math.abs(distanceTo(big.surface, P[v])) <= tolerance) && facesTheSurface(big.surface, t, facing) && chordOff(big.surface, t) <= chordLimitFor(big.surface, t));
         if (!fitsBig) continue;
-        for (const t of small.triangles) regionOfTriangle[t] = big.id;
-        for (const t of small.triangles) big.triangles.push(t);
-        areaOf[id] += smallArea;
-        areaOf[small.id] = 0;
-        small.triangles = [];
+        absorb(small, big, smallArea);
+        absorbed = true;
         break;
       }
+      if (absorbed || small.surface.kind !== "plane" || allTouching.size === 0 || allTouching.size > 4) continue;
+      // A collinear sliver triangle along a boolean seam has near-zero area and an undefined normal, so growPlane
+      // leaves it as its own degenerate 2-edge plane that can break OCCT sewing (especially after mirroring).
+      // Absorb it into a touching plane that already contains all of its corners within tolerance.
+      if (smallArea <= tolerance * tolerance) {
+        let bestPlane: MeshRegion | null = null;
+        let bestDist = Infinity;
+        for (const id of allTouching) {
+          const r = merged[id];
+          if (r.surface.kind !== "plane" || regionArea(r) <= tolerance * tolerance) continue;
+          let worst = 0;
+          let fits = true;
+          for (const t of small.triangles) {
+            for (const v of mesh.triangles[t]) {
+              const d = Math.abs(distanceTo(r.surface, P[v]));
+              if (d > tolerance) { fits = false; break; }
+              if (d > worst) worst = d;
+            }
+            if (!fits) break;
+          }
+          if (!fits) continue;
+          if (!bestPlane || worst < bestDist - 1e-9 || (Math.abs(worst - bestDist) <= 1e-9 && regionArea(r) > regionArea(bestPlane))) {
+            bestPlane = r;
+            bestDist = worst;
+          }
+        }
+        if (bestPlane) {
+          absorb(small, bestPlane, smallArea);
+          continue;
+        }
+      }
+      // A boolean on a curved surface (two coaxial cylinders whose rings meet at a height with different chords) leaves
+      // tiny flat chord-sliver islands whose corners all lie on the surface, with normals perpendicular to it. Left as
+      // planes they punch dozens of tiny holes into the curved face (or split it in two along a full ring of slivers)
+      // and break its reconstruction (Discussion #2709). A real flat cap across a cylinder or torus fails the chord-sag
+      // limit relative to the surface radius.
+      let host: MeshRegion | null = null;
+      let allCurvedSameKind = true;
+      for (const id of allTouching) {
+        const r = merged[id];
+        if (r.facet || r.surface.kind === "plane" || (host && r.surface.kind !== host.surface.kind)) {
+          allCurvedSameKind = false;
+          break;
+        }
+        if (!host || regionArea(r) > regionArea(host)) host = r;
+      }
+      if (!allCurvedSameKind || !host || smallArea >= regionArea(host) * 0.01) continue;
+      const fitsHost = small.triangles.every((t) => {
+        if (!mesh.triangles[t].every((v) => Math.abs(distanceTo(host.surface, P[v])) <= tolerance)) return false;
+        const radius = curvedRadiusAt(host.surface, centroids[t]);
+        return chordOff(host.surface, t) <= Math.min(chordLimitFor(host.surface, t), radius * 0.05);
+      });
+      if (!fitsHost) continue;
+      if (allTouching.size > 1) {
+        let sameAll = true;
+        for (const id of allTouching) {
+          if (id === host.id) continue;
+          const key = host.id < id ? `${host.id}/${id}` : `${id}/${host.id}`;
+          let ok = samePair.get(key);
+          if (ok === undefined) {
+            ok = sameSurface(host.surface, merged[id].surface, regionCorners(host), regionCorners(merged[id]), tolerance);
+            samePair.set(key, ok);
+          }
+          if (!ok) { sameAll = false; break; }
+        }
+        if (!sameAll) continue;
+        bridged = true;
+      }
+      absorb(small, host, smallArea);
     }
+    if (bridged) return joinFaces(merged.filter((r) => r.triangles.length > 0));
     return merged;
   };
   let merged = joinFaces(live);
@@ -704,6 +980,7 @@ export function segmentMesh(mesh: WeldedMesh, options: SegmentationOptions = {})
     }
     const changed = new Set<number>();
     while (queue.length > 0) {
+      if ((asked += 1) % 256 === 0 && late()) break;
       const t = queue.pop()!;
       queued[t] = 0;
       const own = merged[regionOfTriangle[t]];
@@ -717,7 +994,7 @@ export function segmentMesh(mesh: WeldedMesh, options: SegmentationOptions = {})
         if (off < bestOff) { best = other; bestOff = off; }
       }
       if (!best || bestOff > tolerance || worstOff(own.surface, t) <= bestOff * 2 + seamMargin) continue;
-      if (!facesTheSurface(best.surface, t, signOf(best)) || chordOff(best.surface, t) > chordLimit) continue;
+      if (!facesTheSurface(best.surface, t, signOf(best)) || chordOff(best.surface, t) > chordLimitFor(best.surface, t)) continue;
       regionOfTriangle[t] = best.id;
       changed.add(own.id).add(best.id);
       for (let k = 0; k < 3; k += 1) {
@@ -747,53 +1024,125 @@ export function segmentMesh(mesh: WeldedMesh, options: SegmentationOptions = {})
   // 20 mm keeps between its 9 mm roundings), taken with the last strip of each rounding as one wide cylinder: three
   // rows of corners always lie on some circle, so the fit proves nothing. Each rounding's strip lies on its own
   // rounding as well; given back, what is left is flat and is the plane it was (PR #2048: 28 faces for 26).
+  // A neighbour's area and the side it faces, added up once and again only after it was given triangles: adding them up
+  // at every edge of the strip, each time over all the neighbour's triangles, took most of a second for a strip of 500
+  // triangles beside a face of 20,000.
+  const areaOfFace = new Map<number, number>();
+  const signOfFace = new Map<number, number>();
+  const faceArea = (r: MeshRegion) => {
+    let area = areaOfFace.get(r.id);
+    if (area === undefined) {
+      area = r.triangles.reduce((sum, u) => sum + areas[u], 0);
+      areaOfFace.set(r.id, area);
+    }
+    return area;
+  };
+  const faceSign = (r: MeshRegion) => {
+    let sign = signOfFace.get(r.id);
+    if (sign === undefined) {
+      sign = Math.sign(r.triangles.reduce((sum, u) => sum + dot(surfaceNormal(r.surface, centroids[u]), normals[u]) * areas[u], 0)) || 1;
+      signOfFace.set(r.id, sign);
+    }
+    return sign;
+  };
   for (const small of merged) {
     if (small.facet || small.surface.kind === "plane" || small.triangles.length === 0 || overdue()) continue;
     const smallArea = small.triangles.reduce((sum, t) => sum + areas[t], 0);
     // Given back strip by strip from the rounding's side: a strip's second triangle touches the rounding only once
     // its first was given back.
     const moves = new Map<number, number>();
+    // A triangle is asked again only after a neighbour of it was given back: what it would be given to depends on
+    // nothing else, so asking it again on every round over the strip, as before, came out the same and took the time
+    // (a wide rounding given back strip by strip went round its whole face once per strip).
+    const askAgain = new Set(small.triangles);
+    let late = false;
     for (let changed = true; changed;) {
       changed = false;
+      if (overdue()) {
+        late = true;
+        break;
+      }
       for (const t of small.triangles) {
-        if (moves.has(t)) continue;
+        if (moves.has(t) || !askAgain.delete(t)) continue;
         for (let k = 0; k < 3; k += 1) {
           const o = neighbors[t * 3 + k];
           const other = merged[moves.get(o) ?? regionOfTriangle[o]];
           if (other === small || other.facet || other.surface.kind === "plane" || crease(t, k) >= SMOOTH_ANGLE) continue;
-          if (other.triangles.reduce((sum, u) => sum + areas[u], 0) < smallArea) continue;
-          const sign = Math.sign(other.triangles.reduce((sum, u) => sum + dot(surfaceNormal(other.surface, centroids[u]), normals[u]) * areas[u], 0)) || 1;
-          if (worstOff(other.surface, t) <= tolerance && facesTheSurface(other.surface, t, sign) && chordOff(other.surface, t) <= chordLimit) {
+          if (faceArea(other) < smallArea) continue;
+          if (worstOff(other.surface, t) <= tolerance && facesTheSurface(other.surface, t, faceSign(other)) && chordOff(other.surface, t) <= chordLimitFor(other.surface, t)) {
             moves.set(t, other.id);
             changed = true;
+            for (let j = 0; j < 3; j += 1) askAgain.add(neighbors[t * 3 + j]);
             break;
           }
         }
       }
     }
+    // Out of time halfway: this face stays as it was, as the faces after it do.
+    if (late) continue;
     const rest = small.triangles.filter((t) => !moves.has(t));
     if (moves.size === 0 || rest.length === 0) continue;
-    const plane = fitPlane(cornersOf(rest));
-    if (maxDistance(plane, cornersOf(rest)) > tolerance || !rest.every((t) => Math.abs(dot(normals[t], plane.normal)) >= Math.cos(COPLANAR_ANGLE * 2))) continue;
+    const restCorners = cornersOf(rest);
+    const plane = fitPlane(restCorners);
+    if (maxDistance(plane, restCorners) > tolerance || !rest.every((t) => Math.abs(dot(normals[t], plane.normal)) >= Math.cos(COPLANAR_ANGLE * 2))) continue;
     for (const [t, id] of moves) {
       regionOfTriangle[t] = id;
       merged[id].triangles.push(t);
+      areaOfFace.delete(id);
+      signOfFace.delete(id);
     }
     small.triangles = rest;
     small.surface = plane;
+    areaOfFace.delete(small.id);
+    signOfFace.delete(small.id);
   }
   const kept = merged.filter((r) => r.triangles.length > 0);
-  const renumber = new Map(kept.map((r, i) => [r.id, i]));
-  kept.forEach((r, i) => { r.id = i; });
-  for (let t = 0; t < T; t += 1) regionOfTriangle[t] = renumber.get(regionOfTriangle[t])!;
+  const found = numbered(kept);
 
   // 6. A flat side that runs into a cylinder at almost no angle (a hull's, a slot's) set onto it exactly (#1442).
   touchPlanesToCylinders(kept, regionOfTriangle, neighbors, crease, (t) => mesh.triangles[t].map((v) => P[v]), tolerance);
-  return { mesh, regions: kept, regionOfTriangle, neighbors, normals, areas, tolerance };
+  return found;
 }
 
 function distanceTo(s: AnalyticSurface, p: V3) {
-  return maxDistance(s, [p]);
+  return Math.abs(surfaceDistance(s, p));
+}
+
+function chordRadiusOf(s: AnalyticSurface, tri: readonly [number, number, number], points: V3[]): number {
+  switch (s.kind) {
+    case "cylinder":
+    case "sphere":
+      return s.radius;
+    case "torus":
+      return s.major + s.minor;
+    case "cone": {
+      let best = 0;
+      for (const v of tri) {
+        const d = sub(points[v], s.apex);
+        const r = norm(sub(d, scale(s.axis, dot(d, s.axis))));
+        if (r > best) best = r;
+      }
+      return best;
+    }
+    case "plane":
+      return 0;
+  }
+}
+
+function curvedRadiusAt(s: AnalyticSurface, p: V3): number {
+  switch (s.kind) {
+    case "cylinder":
+    case "sphere":
+      return s.radius;
+    case "torus":
+      return s.minor;
+    case "cone": {
+      const d = sub(p, s.apex);
+      return norm(sub(d, scale(s.axis, dot(d, s.axis))));
+    }
+    case "plane":
+      return 0;
+  }
 }
 
 /** A fitted surface that is no use as a face: a radius many times the part, a cone almost flat or almost a cylinder. */

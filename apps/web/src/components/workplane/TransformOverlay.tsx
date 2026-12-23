@@ -3,7 +3,8 @@ import { sizeDimensionAxis } from "@/lib/dimensionAxisColors";
 import { Lock } from "lucide-react";
 import { t } from "@/lib/i18n";
 import * as THREE from "three";
-import { measureKeyForHandle, ROTATION_WHEEL_SHIFT_SNAP_DEGREES, ROTATION_WHEEL_SNAP_DEGREES, type TransformOverlayProps, type TransformOverlayState } from "@/components/workplane/transformOverlayTypes";
+import { measureKeyForHandle, ROTATION_WHEEL_SHIFT_SNAP_DEGREES, ROTATION_WHEEL_SNAP_DEGREES,
+  sizeNumberClearOfArrows, type TransformOverlayProps, type TransformOverlayState } from "@/components/workplane/transformOverlayTypes";
 
 export {
   continuousSnappedWheelRotation,
@@ -38,25 +39,126 @@ export {
   type TransformHandleKind,
   type TransformOverlayState,
 } from "@/components/workplane/transformOverlayTypes";
+import { pinShiftPx, type PinnedSizeAxis } from "@/lib/pinnedSizes";
 import { selectWholeValue } from "@/lib/numberField";
+import { keepTypingOnPress } from "@/lib/blurActiveTextField";
+import { markEscapeHandled } from "@/lib/escapeHandled";
+import { dragButtonBit, dragButtonReleased } from "@/lib/cameraMouseButtons";
+import { editorKeysHeld, isTypingTarget } from "@/lib/editorKeyTargets";
 import { focusLinkedField, isHandleClick, linkedFieldsForHandle, linkedFieldsForMeasure, linkedFieldsForRotateHandle, setLinkedFields, type LinkedFieldId } from "@/lib/linkedInspectorFields";
 import { angleBadgePoint } from "@/lib/rotateArrowSpacing";
 import { touchModeShowsHandle } from "@/lib/touchHandleMode";
 import { useTouchSecondTap } from "@/lib/touchSecondTap";
 import { visibleWorkArea, type VisibleWorkArea } from "@/lib/visibleWorkArea";
 
+/**
+ * Whether a pointer may move or end a drag: the one that began it, or any while nothing is dragged. A second finger or
+ * the pen put down or lifted mid-drag must not take the drag over nor end it (Antigravity, round 28). `held` says
+ * whether a pointer is still down: a drag whose pointer was lifted where its end never arrived is anyone's to end.
+ */
+/**
+ * Chrome reports a lost pointer capture in the middle of a drag too, when the element holding it is drawn anew; the
+ * button is still down then and the drag goes on. Only a capture lost with no button held is the end of a drag whose
+ * pointerup never came (#2825: a quick drag in Chrome was taken back as if Esc had been pressed).
+ */
+export function captureLostMidDrag(event: { type: string; buttons?: number; pointerId?: number; pointerType?: string }) {
+  if (event.type !== "lostpointercapture") return false;
+  // Bit 0 is the primary button, finger or pen tip: the one that holds a drag. A right button held on its own is not it.
+  if (((event.buttons ?? 0) & 1) !== 0) return true;
+  // A Mac trackpad (tap and drag, three-finger drag) can report no button on this event while the pointer is still down
+  // (#2838): the pointer is held as long as its pointerup has not come. Not a finger: it reports the button while it
+  // is down, and a finger whose capture is lost without an end would keep the drag for good.
+  return event.pointerType !== "touch" && event.pointerId !== undefined && heldPointerIds.has(event.pointerId);
+}
+
+/** The pointers down anywhere on the page now, kept by `useHeldPointers` for `captureLostMidDrag`. */
+const heldPointerIds = new Set<number>();
+let heldPointerUsers = 0;
+
+export function pointerOwnsDrag(drag: { pointerId: number } | null | undefined, pointerId: number, held: (pointerId: number) => boolean = () => true) {
+  return !drag || drag.pointerId === pointerId || !held(drag.pointerId);
+}
+
+/** Keeps `held` to the pointers down anywhere on the page now, mouse, pen and finger (for pointerOwnsDrag). */
+export function useHeldPointers(held: { current: Set<number> }) {
+  useEffect(() => {
+    const pointers = held.current;
+    // Pointers that named a button when they went down: a Mac trackpad's tap-and-drag names none all along (#2838).
+    const namedButton = new Set<number>();
+    const touchPointers = new Set<number>();
+    const drop = (pointerId: number) => {
+      pointers.delete(pointerId);
+      heldPointerIds.delete(pointerId);
+      namedButton.delete(pointerId);
+      touchPointers.delete(pointerId);
+    };
+    const down = (event: PointerEvent) => {
+      // A primary touch pointerdown guarantees no earlier touch pointer is still down: drop any whose pointerup was lost.
+      if (event.pointerType === "touch" && event.isPrimary) {
+        touchPointers.forEach((id) => {
+          pointers.delete(id);
+          heldPointerIds.delete(id);
+          namedButton.delete(id);
+        });
+        touchPointers.clear();
+      }
+      pointers.add(event.pointerId);
+      heldPointerIds.add(event.pointerId);
+      if (event.buttons) namedButton.add(event.pointerId);
+      else namedButton.delete(event.pointerId);
+      if (event.pointerType === "touch") touchPointers.add(event.pointerId);
+      else touchPointers.delete(event.pointerId);
+    };
+    const up = (event: PointerEvent) => drop(event.pointerId);
+    const clear = () => {
+      pointers.clear();
+      heldPointerIds.clear();
+      namedButton.clear();
+      touchPointers.clear();
+    };
+    // A release outside the window or under a context menu never arrives: a mouse or pen that moves with no button is let go.
+    const moved = (event: PointerEvent) => {
+      if ((event.pointerType === "mouse" || event.pointerType === "pen") && event.buttons === 0 && namedButton.has(event.pointerId)) {
+        drop(event.pointerId);
+      }
+    };
+    window.addEventListener("pointerdown", down, true);
+    window.addEventListener("pointerup", up, true);
+    window.addEventListener("pointercancel", up, true);
+    window.addEventListener("pointermove", moved, true);
+    window.addEventListener("blur", clear);
+    const hide = () => { if (document.visibilityState !== "visible") clear(); };
+    heldPointerUsers += 1;
+    window.addEventListener("pagehide", clear);
+    document.addEventListener("visibilitychange", hide);
+    return () => {
+      // The last view to go lets every pointer go: a release after that would never reach the set.
+      heldPointerUsers -= 1;
+      if (heldPointerUsers <= 0) { heldPointerUsers = 0; heldPointerIds.clear(); }
+      pointers.clear();
+      namedButton.clear();
+      touchPointers.clear();
+      window.removeEventListener("pagehide", clear);
+      document.removeEventListener("visibilitychange", hide);
+      window.removeEventListener("pointerdown", down, true);
+      window.removeEventListener("pointerup", up, true);
+      window.removeEventListener("pointercancel", up, true);
+      window.removeEventListener("pointermove", moved, true);
+      window.removeEventListener("blur", clear);
+    };
+  }, [held]);
+}
+
 /** Below this many screen pixels across, the handles of a touch screen lose their wide catch zone (#574). */
 const SMALL_BODY_SCREEN_PX = 80;
 
 /** A figure's place, pulled in so the whole box of it stays inside the visible area. */
-function overlayPoint(area: VisibleWorkArea, x: number, y: number): CSSProperties {
+function overlayPoint(area: VisibleWorkArea, x: number, y: number, label = "", arrows: ReadonlyArray<{ x: number; y: number }> = []): CSSProperties {
   const halfWidth = 40;
   const halfHeight = 16;
-  const clampInto = (value: number, low: number, high: number) => (high < low ? (low + high) / 2 : Math.min(high, Math.max(low, value)));
-  return {
-    "--overlay-x": `${clampInto(x, area.left + halfWidth, area.right - halfWidth)}px`,
-    "--overlay-y": `${clampInto(y, area.top + halfHeight, area.bottom - halfHeight)}px`,
-  } as CSSProperties;
+  const range = { left: area.left + halfWidth, right: area.right - halfWidth, top: area.top + halfHeight, bottom: area.bottom - halfHeight };
+  const at = sizeNumberClearOfArrows({ x, y }, range, pinShiftPx(label), arrows);
+  return { "--overlay-x": `${at.x}px`, "--overlay-y": `${at.y}px` } as CSSProperties;
 }
 
 /** The arrow of the X, Y and lift handles, drawn pointing right; the handle turns it. */
@@ -97,6 +199,8 @@ export function TransformOverlay({
   onHoverMeasure,
   onPinMeasure,
   onBeginDimensionEdit,
+  pinnedAxes,
+  onTogglePin,
   onBeginLiftEdit,
   onBeginCornerEdit,
   onEditingCornerChange,
@@ -117,10 +221,18 @@ export function TransformOverlay({
   const rootRef = useRef<HTMLDivElement>(null);
   const { armed, accept } = useTouchSecondTap();
   const keepVisible = visibleWorkArea(rootRef.current, box.width, box.height);
+  // Close up, away from their usual place, the lift, X and Y arrows come to the edge the size numbers are held at.
+  const shift = box.arrowPlace?.shift;
+  const movedArrows = shift && Math.hypot(shift.x, shift.y, shift.z) > 1e-6 ? [...box.handles.filter((handle) => handle.kind === "lift"), ...box.slideHandles] : [];
+  // The field a size number opens stands where the number did; the one the lift arrow opens stays at the arrow.
+  const fieldPoint = (field: { x: number; y: number; label?: string }) => overlayPoint(keepVisible, field.x, field.y, field.label, field.label === undefined ? [] : movedArrows);
   const marks = measureKey
     ? (box.dimensions[measureKey] ?? [])
-    : box.alwaysVisibleDimensionKeys.flatMap((key) => (box.dimensions[key] ?? []).filter((mark) => !mark.labelOnly));
-  const visibleMarks = (hideDimensionMarks ? [] : marks).filter((mark) => mark.key !== editingDimension?.key && !editingCorner?.entries.some((entry) => entry.key === mark.key));
+    : [...new Set([...box.alwaysVisibleDimensionKeys, ...box.pinnedDimensionKeys])].flatMap((key) => (box.dimensions[key] ?? []).filter((mark) => !mark.labelOnly));
+  const sizeMarks = (hideDimensionMarks ? [] : marks).filter((mark) => mark.key !== editingDimension?.key && !editingCorner?.entries.some((entry) => entry.key === mark.key));
+  // The bore of a round tube or ring stands with the other sizes, and stays when it is pinned (Discussion #2458).
+  const boreShown = Boolean(box.boreMark && !hideDimensionMarks && ((pinnedAxes?.includes("inner") && !measureKey) || sizeMarks.some((mark) => mark.axis === "width" || mark.axis === "depth")));
+  const visibleMarks = boreShown && box.boreMark ? [...sizeMarks, box.boreMark] : sizeMarks;
   const handleMeasureKey = (handle: TransformOverlayState["handles"][number]) => measureKeyForHandle(handle.kind, handle.key, box);
   // The field on the right that belongs to the number being typed beside the body (Discussion #2219).
   const editedFields = editingDimension
@@ -149,7 +261,82 @@ export function TransformOverlay({
   const rememberHandlePress = (event: { clientX: number; clientY: number; timeStamp: number }, fields: LinkedFieldId[]) => {
     handlePressRef.current = fields.length ? { x: event.clientX, y: event.clientY, time: event.timeStamp, fields } : null;
   };
+  // The pointer dragging a handle: another finger or the pen on a handle moves and ends nothing meanwhile. It is let go
+  // wherever that pointer is lifted, so a handle drawn anew under it mid-drag does not keep it.
+  const dragPointerRef = useRef<{ pointerId: number; buttonBit: number } | null>(null);
+  useEffect(() => {
+    const ended = (event: PointerEvent) => {
+      if (event.pointerId !== dragPointerRef.current?.pointerId) return;
+      dragPointerRef.current = null;
+      // A drag that lost its handle mid-way ends here, with no handle left to say so: the framed field goes too.
+      setLinkedFields("drag", []);
+      setLinkedFields("hover", []);
+    };
+    const clear = () => {
+      if (dragPointerRef.current !== null) {
+        setLinkedFields("drag", []);
+        setLinkedFields("hover", []);
+      }
+      dragPointerRef.current = null;
+    };
+    const onMove = (event: PointerEvent) => {
+      const active = dragPointerRef.current;
+      if (!active || event.pointerId !== active.pointerId) return;
+      // After captureLostMidDrag (#2825), if the button was released outside the window, a mouse/pen move with the button up ends the overlay's pointer lock too (unless pointerdown reported buttons 0, #2838).
+      if (dragButtonReleased(event, active.buttonBit)) clear();
+    };
+    const onVisibility = () => {
+      if (document.visibilityState !== "visible") clear();
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.isComposing || event.keyCode === 229) return;
+      if (event.key !== "Escape" || dragPointerRef.current === null) return;
+      // Only an Escape the view takes to cancel the drag lets the lock go: behind a dialog, on the start page, in help
+      // mode (whose Escape leaves the mode, InteractiveHelp) or in a typed field the drag goes on, and so must the lock
+      // (the view's own guards, WorkplaneViewport handleKeyDown).
+      if (editorKeysHeld() || document.body.classList.contains("help-mode")) return;
+      const target = event.target;
+      if (!(target instanceof HTMLInputElement && target.type === "range") && isTypingTarget(target)) return;
+      clear();
+    };
+    window.addEventListener("pointerup", ended, true);
+    window.addEventListener("pointercancel", ended, true);
+    window.addEventListener("pointermove", onMove, true);
+    window.addEventListener("blur", clear);
+    window.addEventListener("pagehide", clear);
+    document.addEventListener("visibilitychange", onVisibility);
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => {
+      window.removeEventListener("pointerup", ended, true);
+      window.removeEventListener("pointercancel", ended, true);
+      window.removeEventListener("pointermove", onMove, true);
+      window.removeEventListener("blur", clear);
+      window.removeEventListener("pagehide", clear);
+      document.removeEventListener("visibilitychange", onVisibility);
+      window.removeEventListener("keydown", onKeyDown, true);
+    };
+  }, []);
+  const foreignPointer = (event: { pointerId: number }) => !pointerOwnsDrag(
+    dragPointerRef.current,
+    event.pointerId,
+    heldPointerUsers > 0 ? (id) => heldPointerIds.has(id) : undefined,
+  );
+  const beginTransform = (...[kind, key, event]: Parameters<typeof onBeginTransform>) => {
+    onBeginTransform(kind, key, event);
+    // The viewport takes the press (and prevents its default) only when a drag begins.
+    if (event.defaultPrevented) dragPointerRef.current = { pointerId: event.pointerId, buttonBit: dragButtonBit(event) };
+  };
+  const moveTransform = (event: { pointerId: number; clientX: number; clientY: number; shiftKey: boolean; altKey: boolean }) => {
+    if (!foreignPointer(event)) onMoveTransform(event.clientX, event.clientY, event.shiftKey, event.altKey);
+  };
   const finishTransform = (event: Parameters<typeof onFinishTransform>[0]) => {
+    if (foreignPointer(event)) return;
+    // The drag goes on: the view is told, to take the pointer over (#2825). Nothing of the drag is let go here.
+    if (captureLostMidDrag(event)) {
+      onFinishTransform(event);
+      return;
+    }
+    if (event.type === "lostpointercapture") dragPointerRef.current = null;
     // A handle can be drawn anew under the pointer while it is dragged, so its hover is let go too.
     setLinkedFields("hover", []);
     setLinkedFields("drag", []);
@@ -225,14 +412,24 @@ export function TransformOverlay({
           aria-hidden="true"
           viewBox={`0 0 ${box.width} ${box.height}`}
           preserveAspectRatio="none"
+          style={{ touchAction: "none" }}
           onPointerDown={(event) => {
-            if (event.button === 0) {
-              onBeginTransform("rotate", `rotate-wheel-${rotationWheelAxis}`, event);
+            if (event.button === 0 && !foreignPointer(event)) {
+              beginTransform("rotate", `rotate-wheel-${rotationWheelAxis}`, event);
             }
           }}
-          onPointerMove={(event) => onMoveTransform(event.clientX, event.clientY, event.shiftKey, event.altKey)}
-          onPointerUp={onFinishTransform}
-          onPointerCancel={onFinishTransform}
+          onPointerMove={moveTransform}
+          onPointerUp={(event) => !foreignPointer(event) && onFinishTransform(event)}
+          onPointerCancel={(event) => !foreignPointer(event) && onFinishTransform(event)}
+          onLostPointerCapture={(event) => {
+            if (foreignPointer(event)) return;
+            if (captureLostMidDrag(event)) {
+              onFinishTransform(event);
+              return;
+            }
+            dragPointerRef.current = null;
+            onFinishTransform(event);
+          }}
         >
           <g transform={`matrix(${plane.a} ${plane.b} ${plane.c} ${plane.d} ${plane.x} ${plane.y})`}>
             <circle className="rotation-protractor-outer" cx="0" cy="0" r="94" />
@@ -257,8 +454,8 @@ export function TransformOverlay({
       ) : null}
       <svg className="transform-guides" viewBox={`0 0 ${box.width} ${box.height}`} preserveAspectRatio="none" aria-hidden="true">
         <defs>
-          <marker id="dimension-arrow" markerWidth="8" markerHeight="8" refX="4" refY="4" orient="auto" markerUnits="strokeWidth">
-            <path d="M0 4 L8 0 L5.2 4 L8 8 Z" />
+          <marker id="dimension-arrow" markerWidth="8" markerHeight="8" refX="4" refY="4" orient="auto-start-reverse" markerUnits="strokeWidth">
+            <path d="M8 4 L0 0 L2.8 4 L0 8 Z" />
           </marker>
         </defs>
         {box.guides.map((line, index) => (
@@ -275,27 +472,50 @@ export function TransformOverlay({
       {visibleMarks.map((mark) => (
         <button
           key={`${mark.key}-label`}
-          className={armed === mark.key ? "dimension-label armed" : "dimension-label"}
+          className={`${armed === mark.key ? "dimension-label armed" : "dimension-label"}${mark.handleKey === "inner-bore" ? " bore" : ""}`}
           data-axis={sizeDimensionAxis(mark.axis)}
           type="button"
-          style={overlayPoint(keepVisible, mark.labelX, mark.labelY)}
-          disabled={locked || sizeLocked}
+          style={overlayPoint(keepVisible, mark.labelX, mark.labelY, mark.label, movedArrows)}
+          disabled={(locked || sizeLocked) && mark.handleKey !== "inner-bore"}
           onPointerDown={(event) => event.stopPropagation()}
-          onPointerEnter={() => setLinkedFields("hover", linkedFieldsForMeasure(mark.axis))}
+          onPointerEnter={() => setLinkedFields("hover", mark.handleKey === "inner-bore" ? [] : linkedFieldsForMeasure(mark.axis))}
           onPointerLeave={() => setLinkedFields("hover", [])}
-          onClick={() => { if (accept(mark.key)) onBeginDimensionEdit(mark); }}
+          onClick={() => { if (mark.handleKey !== "inner-bore" && accept(mark.key)) onBeginDimensionEdit(mark); }}
         >
           {mark.label}
         </button>
       ))}
+      {onTogglePin ? visibleMarks.filter((mark) => mark.axis === "width" || mark.axis === "depth" || mark.axis === "height").map((mark) => {
+        const pinAxis = (mark.handleKey === "inner-bore" ? "inner" : mark.axis) as PinnedSizeAxis;
+        const pinned = pinnedAxes?.includes(pinAxis) ?? false;
+        return (
+          <button
+            key={`${mark.key}-pin`}
+            className={pinned ? "dimension-pin pinned" : "dimension-pin"}
+            data-axis={sizeDimensionAxis(mark.axis)}
+            type="button"
+            aria-pressed={pinned}
+            title={pinned ? t("transform.unpinSize") : t("transform.pinSize")}
+            aria-label={pinned ? t("transform.unpinSize") : t("transform.pinSize")}
+            style={{ ...overlayPoint(keepVisible, mark.labelX, mark.labelY, mark.label, movedArrows), "--pin-shift": `${pinShiftPx(mark.label)}px` } as CSSProperties}
+            onPointerDown={(event) => event.stopPropagation()}
+            onPointerEnter={() => setLinkedFields("hover", mark.handleKey === "inner-bore" ? [] : linkedFieldsForMeasure(mark.axis))}
+            onPointerLeave={() => setLinkedFields("hover", [])}
+            onClick={() => onTogglePin(pinAxis)}
+          >
+            <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M9.5 1.5l5 5-1.6.6-2.3 2.3.3 3.1-1 1-3-3-4 4-.9-.9 4-4-3-3 1-1 3.1.3 2.3-2.3z" /></svg>
+          </button>
+        );
+      }) : null}
       {editingDimension ? (
         <input
           className="dimension-input" autoComplete="off"
           data-axis={sizeDimensionAxis(editingDimension.axis)}
-          style={overlayPoint(keepVisible, editingDimension.x, editingDimension.y)}
+          style={fieldPoint(editingDimension)}
           value={editingDimension.value}
           autoFocus
-          inputMode="decimal"
+          inputMode="text"
+          data-wheel-step="length"
           onPointerDown={(event) => event.stopPropagation()}
           onFocus={(event) => selectWholeValue(event.currentTarget)}
           onChange={(event) => onEditingDimensionChange(event.target.value)}
@@ -305,6 +525,8 @@ export function TransformOverlay({
               onCommitDimensionEdit(event.altKey, event.shiftKey);
             }
             if (event.key === "Escape") {
+              event.preventDefault();
+              markEscapeHandled(event.nativeEvent);
               onCancelDimensionEdit();
             }
             if (event.key === "Tab") {
@@ -320,10 +542,11 @@ export function TransformOverlay({
           className="dimension-input" autoComplete="off"
           data-corner-input="true"
           data-axis={sizeDimensionAxis(entry.axis)}
-          style={overlayPoint(keepVisible, entry.x, entry.y)}
+          style={fieldPoint(entry)}
           value={entry.value}
           autoFocus={index === 0}
           inputMode="text"
+          data-wheel-step="length"
           aria-label={entry.axis === "width" ? t("transform.cornerWidth") : t("transform.cornerDepth")}
           onPointerDown={(event) => event.stopPropagation()}
           onFocus={(event) => selectWholeValue(event.currentTarget)}
@@ -335,17 +558,25 @@ export function TransformOverlay({
           }}
           onKeyDown={(event) => {
             if (event.key === "Enter") onCommitCornerEdit(event.altKey);
-            if (event.key === "Escape") onCancelCornerEdit();
+            if (event.key === "Escape") {
+              event.preventDefault();
+              markEscapeHandled(event.nativeEvent);
+              onCancelCornerEdit();
+            }
           }}
         />
       ))}
       {editingRotation ? (
-        <label className="rotation-edit" style={{ "--overlay-x": `${editingRotation.x}px`, "--overlay-y": `${editingRotation.y}px` } as CSSProperties}>
+        <label
+          className="rotation-edit"
+          style={{ "--overlay-x": `${editingRotation.x}px`, "--overlay-y": `${editingRotation.y}px` } as CSSProperties}
+          onPointerDown={(event) => event.stopPropagation()}
+          onMouseDown={keepTypingOnPress}
+        >
           <input
             value={editingRotation.value}
             autoFocus
-            inputMode="decimal"
-            onPointerDown={(event) => event.stopPropagation()}
+            inputMode="text"
             onFocus={(event) => selectWholeValue(event.currentTarget)}
             onChange={(event) => onEditingRotationChange(event.target.value)}
             onBlur={onCommitRotationEdit}
@@ -354,6 +585,8 @@ export function TransformOverlay({
                 onCommitRotationEdit();
               }
               if (event.key === "Escape") {
+                event.preventDefault();
+                markEscapeHandled(event.nativeEvent);
                 onCancelRotationEdit();
               }
             }}
@@ -366,6 +599,8 @@ export function TransformOverlay({
       {box.handles.filter((handle) => (!sizeLocked || (handle.kind !== "scale" && handle.kind !== "height")) && touchModeShowsHandle(handleMode, handle.kind)).map((handle) => (
         <button
           key={handle.key}
+          // A move drag places the handles straight in the page by this key (updateTransformOverlayDom).
+          data-handle-key={handle.key}
           className={`transform-handle ${handle.className}`}
           style={{
             "--overlay-x": `${handle.x}px`,
@@ -386,7 +621,7 @@ export function TransformOverlay({
             setLinkedFields("hover", []);
           }}
           onPointerDown={(event) => {
-            if (event.button !== 0 || locked) {
+            if (event.button !== 0 || locked || foreignPointer(event)) {
               return;
             }
             onPinMeasure(handleMeasureKey(handle));
@@ -394,11 +629,12 @@ export function TransformOverlay({
             setLinkedFields("drag", fields, true);
             // The lift arrow and a corner open their numbers beside the body on a click; the others hand it to the field.
             rememberHandlePress(event, handle.kind === "lift" || handle.className.split(/\s+/).includes("corner") ? [] : fields);
-            onBeginTransform(handle.kind, handle.key, event);
+            beginTransform(handle.kind, handle.key, event);
           }}
-          onPointerMove={(event) => onMoveTransform(event.clientX, event.clientY, event.shiftKey, event.altKey)}
+          onPointerMove={moveTransform}
           onPointerUp={finishTransform}
           onPointerCancel={finishTransform}
+          onLostPointerCapture={finishTransform}
           onClick={(event) => {
             if (locked) {
               event.stopPropagation();
@@ -417,6 +653,8 @@ export function TransformOverlay({
       {touchModeShowsHandle(handleMode, "rotate") ? box.rotateHandles.map((handle) => (
         <button
           key={handle.key}
+          // A move drag places the rotate arrows straight in the page by this key (updateTransformOverlayDom).
+          data-handle-key={handle.key}
           className={`rotate-handle ${handle.className}`}
           style={{
             "--overlay-x": `${handle.x}px`,
@@ -427,14 +665,15 @@ export function TransformOverlay({
           onPointerEnter={() => setLinkedFields("hover", linkedFieldsForHandle("rotate", handle.key, handle.className))}
           onPointerLeave={() => setLinkedFields("hover", [])}
           onPointerDown={(event) => {
-            if (event.button === 0 && !locked) {
+            if (event.button === 0 && !locked && !foreignPointer(event)) {
               setLinkedFields("drag", linkedFieldsForHandle("rotate", handle.key, handle.className), true);
-              onBeginTransform("rotate", handle.key, event);
+              beginTransform("rotate", handle.key, event);
             }
           }}
-          onPointerMove={(event) => onMoveTransform(event.clientX, event.clientY, event.shiftKey, event.altKey)}
+          onPointerMove={moveTransform}
           onPointerUp={finishTransform}
           onPointerCancel={finishTransform}
+          onLostPointerCapture={finishTransform}
           onClick={(event) => {
             event.stopPropagation();
             if (!locked) {
@@ -454,6 +693,8 @@ export function TransformOverlay({
       {locked || !showSlideArrows || !touchModeShowsHandle(handleMode, "slide") ? null : box.slideHandles.map((handle) => (
         <button
           key={handle.key}
+          // A move drag places the slide arrows straight in the page by this key (updateTransformOverlayDom).
+          data-handle-key={handle.key}
           className={`slide-handle ${handle.className}`}
           style={{
             "--overlay-x": `${handle.x}px`,
@@ -468,16 +709,17 @@ export function TransformOverlay({
           }}
           onPointerLeave={() => setLinkedFields("hover", [])}
           onPointerDown={(event) => {
-            if (event.button === 0) {
+            if (event.button === 0 && !foreignPointer(event)) {
               const fields = linkedFieldsForHandle("slide", handle.key, handle.className);
               setLinkedFields("drag", fields, true);
               rememberHandlePress(event, fields);
-              onBeginTransform("slide", handle.key, event);
+              beginTransform("slide", handle.key, event);
             }
           }}
-          onPointerMove={(event) => onMoveTransform(event.clientX, event.clientY, event.shiftKey, event.altKey)}
+          onPointerMove={moveTransform}
           onPointerUp={finishTransform}
           onPointerCancel={finishTransform}
+          onLostPointerCapture={finishTransform}
           onClick={(event) => event.stopPropagation()}
         >
           <MoveArrowIcon />

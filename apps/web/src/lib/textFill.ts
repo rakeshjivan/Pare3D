@@ -3,13 +3,14 @@ import type { CrossSection, ManifoldToplevel } from "manifold-3d";
 import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
 import { toCreasedNormals } from "@/lib/creasedNormals";
 import { flushLayerSolid } from "@/lib/flushLayers";
+import { withTagCableChannel } from "@/lib/tagCable";
 import { cachedBackInside, fittedBackInside, tagLayerSolid } from "@/lib/tagBack";
 import { extrudeOutline, type OutlinePoint } from "@/lib/gearGeometry";
 import { maxTextEdgeSize, normalizeTextEdge, textEdgeProfile, textEdgeSide, textHasEdge } from "@/lib/textEdge";
 import { loftedTextEdge } from "@/lib/textEdgeLoft";
 import { loadedManifoldRuntime, requestManifoldRuntime } from "@/lib/manifoldHandle";
 import { normalizeSketchStroke, strokeRegion, type Keep } from "@/lib/sketchStroke";
-import { createTextGeometry, freeKeyringStrip, keyringBandCenter, keyringEarRadius, textFillExtent, textGlyphShapes, textKeyringCenter, textKeyringOf, textLetterBox, textLetterOffset } from "@/lib/textGeometry";
+import { createTextGeometry, freeKeyringStrip, keyringBandCenter, keyringEarRadius, textFillExtent, textGlyphShapes, textKeyringCenters, textKeyringsOf, textLetterBox, textLetterOffset, textTakesPlate } from "@/lib/textGeometry";
 import { customFontRevision } from "@/lib/textFonts";
 import type { TextEdge, TextKeyringSide, WorkplaneShape } from "@/types/layerling";
 
@@ -26,7 +27,7 @@ export type TextFillComponent = { outer: OutlinePoint[]; holes: OutlinePoint[][]
 
 /** Whether this text is drawn through the fill path at all - a key ring hole (#215) is cut there too. */
 export function textHasFill(shape: WorkplaneShape) {
-  return shape.kind === "text" && (Boolean(normalizeSketchStroke(shape.textStroke)) || Boolean(shape.textSilhouette) || Boolean(textKeyringOf(shape)) || Boolean(shape.textFlush?.pocket) || Boolean(shape.textBack));
+  return shape.kind === "text" && (Boolean(normalizeSketchStroke(shape.textStroke)) || Boolean(shape.textSilhouette) || textKeyringsOf(shape).length > 0 || Boolean(shape.textFlush?.pocket) || Boolean(shape.textBack) || Boolean(shape.textLogo) || textTakesPlate(shape));
 }
 
 const signedArea = (points: OutlinePoint[]) => points.reduce((sum, point, index) => {
@@ -210,51 +211,54 @@ function keyringDisc(runtime: ManifoldToplevel, keep: Keep, center: { x: number;
   return keep(keep(runtime.CrossSection.circle(radius, 64)).translate([center.x, center.z]));
 }
 
-/** The key ring hole (#215) through the outline, on every layer that has one. */
+/** The key ring holes (#215, Discussion #2690) through the outline, on every layer that has them. */
 function withKeyringHole(runtime: ManifoldToplevel, keep: Keep, shape: WorkplaneShape, outline: CrossSection): CrossSection {
-  const keyring = textKeyringOf(shape);
-  const center = textKeyringCenter(shape);
-  if (!keyring || !center) return outline;
-  return keep(outline.subtract(keyringDisc(runtime, keep, center, keyring.diameter / 2)));
+  const rings = textKeyringCenters(shape);
+  if (!rings.length) return outline;
+  let result = outline;
+  for (const { keyring, center } of rings) {
+    result = keep(result.subtract(keyringDisc(runtime, keep, center, keyring.diameter / 2)));
+  }
+  return result;
 }
 
 /**
- * The ear of a key ring hole (#215), on the bottom layer: a straight-sided tab sticking straight
+ * The ear(s) of the key ring hole(s) (#215, Discussion #2690), on the bottom layer: a straight-sided tab sticking straight
  * out from the middle of its side (or where `along` moved it, #671), as wide as the hole and a 1.75 mm wall either side, its far
  * end a half circle round the hole. Inwards the tab runs on until it overlaps the outline by half its width, wherever the
  * letters end on that side, so the two are one piece; outside the plate it stays a clean tab.
  */
 function withKeyringEar(runtime: ManifoldToplevel, keep: Keep, shape: WorkplaneShape, filled: CrossSection): CrossSection {
-  const keyring = textKeyringOf(shape);
-  const center = textKeyringCenter(shape);
-  if (!keyring || !center) return filled;
-  const disc = (radius: number) => keyringDisc(runtime, keep, center, radius);
+  const rings = textKeyringCenters(shape);
+  if (!rings.length) return filled;
   let outline = filled;
-  if (keyring.ear && keyring.free) {
-    // A free ear (#598) is drawn as it was placed: the disc round the hole and the strip towards the tag.
-    const strip = keep(new runtime.CrossSection([freeKeyringStrip(center, keyring.diameter, keyring.free)], "Positive"));
-    return keep(keep(filled.add(strip)).add(disc(keyringEarRadius(keyring.diameter))));
-  }
-  if (keyring.ear && !filled.isEmpty()) {
-    const radius = keyringEarRadius(keyring.diameter);
-    const rectangle = (x0: number, z0: number, x1: number, z1: number) => keep(new runtime.CrossSection([[
-      [Math.min(x0, x1), Math.min(z0, z1)], [Math.max(x0, x1), Math.min(z0, z1)], [Math.max(x0, x1), Math.max(z0, z1)], [Math.min(x0, x1), Math.max(z0, z1)],
-    ]], "Positive"));
-    const { min, max } = filled.bounds();
-    const top = keyring.side === "top";
-    // The band the tab runs in, across the whole outline; where the outline reaches furthest
-    // towards the tab inside it, the tab starts half its width further in.
-    const band = top ? rectangle(center.x - radius, min[1], center.x + radius, max[1]) : rectangle(min[0], center.z - radius, max[0], center.z + radius);
-    const near = keep(filled.intersect(band));
-    const middle = textLetterOffset(shape);
-    let inner: number;
-    if (near.isEmpty()) inner = top ? middle.z : middle.x;
-    else {
-      const reach = near.bounds();
-      inner = keyring.side === "right" ? reach.max[0] - radius : keyring.side === "left" ? reach.min[0] + radius : reach.min[1] + radius;
+  const rectangle = (x0: number, z0: number, x1: number, z1: number) => keep(new runtime.CrossSection([[
+    [Math.min(x0, x1), Math.min(z0, z1)], [Math.max(x0, x1), Math.min(z0, z1)], [Math.max(x0, x1), Math.max(z0, z1)], [Math.min(x0, x1), Math.max(z0, z1)],
+  ]], "Positive"));
+  const middle = textLetterOffset(shape);
+  for (const { keyring, center } of rings) {
+    if (!keyring.ear) continue;
+    const disc = (radius: number) => keyringDisc(runtime, keep, center, radius);
+    if (keyring.free) {
+      // A free ear (#598) is drawn as it was placed: the disc round the hole and the strip towards the tag.
+      const strip = keep(new runtime.CrossSection([freeKeyringStrip(center, keyring.diameter, keyring.free)], "Positive"));
+      outline = keep(keep(outline.add(strip)).add(disc(keyringEarRadius(keyring.diameter))));
+    } else if (!filled.isEmpty()) {
+      const radius = keyringEarRadius(keyring.diameter);
+      const { min, max } = filled.bounds();
+      const top = keyring.side === "top";
+      // The band the tab runs in, across the whole plate outline (measured against `filled` so a second ear stays independent).
+      const band = top ? rectangle(center.x - radius, min[1], center.x + radius, max[1]) : rectangle(min[0], center.z - radius, max[0], center.z + radius);
+      const near = keep(filled.intersect(band));
+      let inner: number;
+      if (near.isEmpty()) inner = top ? middle.z : middle.x;
+      else {
+        const reach = near.bounds();
+        inner = keyring.side === "right" ? reach.max[0] - radius : keyring.side === "left" ? reach.min[0] + radius : reach.min[1] + radius;
+      }
+      const tab = top ? rectangle(center.x - radius, inner, center.x + radius, center.z) : rectangle(inner, center.z - radius, center.x, center.z + radius);
+      outline = keep(keep(outline.add(tab)).add(disc(radius)));
     }
-    const tab = top ? rectangle(center.x - radius, inner, center.x + radius, center.z) : rectangle(inner, center.z - radius, center.x, center.z + radius);
-    outline = keep(keep(filled.add(tab)).add(disc(radius)));
   }
   return outline;
 }
@@ -318,7 +322,7 @@ export function textFillClosedGeometry(runtime: ManifoldToplevel, shape: Workpla
  * (tagBack.ts), so no letter runs into the tab or round the hole. Null when nothing is left.
  */
 function textPlateRegion(runtime: ManifoldToplevel, keep: Keep, shape: WorkplaneShape): CrossSection | null {
-  const { textKeyring: _keyring, textFlush: _flush, textBack: _back, textBackFill: _fill, ...plain } = shape;
+  const { textKeyring: _keyring, textKeyring2: _keyring2, textFlush: _flush, textBack: _back, textBackFill: _fill, ...plain } = shape;
   const letters = textLetterBox(shape);
   const reach = textFillExtent(shape);
   const width = letters.width + 2 * reach;
@@ -352,7 +356,7 @@ function textBackInside(runtime: ManifoldToplevel, keep: Keep, shape: WorkplaneS
   const key = JSON.stringify({ ...outline, textBack: { text: back.text, size: back.size, font: back.font }, fonts: [customFontRevision(shape.font), customFontRevision(back.font)] });
   return cachedBackInside(runtime, keep, key, () => {
     // Without an ear the layer's own outline is the plate; with one, the plate is worked out without it.
-    const plate = shape.textKeyring ? textPlateRegion(runtime, keep, shape) : own ?? textPlateRegion(runtime, keep, shape);
+    const plate = shape.textKeyring || shape.textKeyring2 ? textPlateRegion(runtime, keep, shape) : own ?? textPlateRegion(runtime, keep, shape);
     return plate ? fittedBackInside(runtime, keep, back, textLetterOffset(shape), plate) : { region: null, clipped: false };
   });
 }
@@ -361,7 +365,7 @@ function textBackInside(runtime: ManifoldToplevel, keep: Keep, shape: WorkplaneS
  * How a name tag's bottom layer fits its back text (tagBack.ts): `size` when it was made smaller to fit, `clipped` when
  * some of it is cut off at the outline all the same. Nothing of either without the 2D kernel.
  */
-export function textBackFit(runtime: ManifoldToplevel, shape: WorkplaneShape): { clipped: boolean; size?: number } {
+export function textBackFit(runtime: ManifoldToplevel, shape: WorkplaneShape): { clipped: boolean; size?: number; empty?: boolean } {
   if (!shape.textBack) return { clipped: false };
   const made: { delete: () => void }[] = [];
   const keep = <T extends { delete: () => void }>(item: T): T => {
@@ -369,8 +373,8 @@ export function textBackFit(runtime: ManifoldToplevel, shape: WorkplaneShape): {
     return item;
   };
   try {
-    const { clipped, size } = textBackInside(runtime, keep as Keep, shape);
-    return { clipped, ...(size !== undefined ? { size } : {}) };
+    const { region, clipped, size } = textBackInside(runtime, keep as Keep, shape);
+    return { clipped, ...(size !== undefined ? { size } : {}), ...(!region ? { empty: true } : {}) };
   } catch {
     return { clipped: false };
   } finally {
@@ -383,9 +387,23 @@ export function textBackFit(runtime: ManifoldToplevel, shape: WorkplaneShape): {
  * that layer's widening, corners and holes, without a key ring. Null when the layer has none.
  */
 function flushPocketRegion(runtime: ManifoldToplevel, keep: Keep, shape: WorkplaneShape): CrossSection | null {
+  const above = flushPocketShape(shape);
+  if (!above) return null;
+  const region = textRegion(runtime, keep, above);
+  if (!region || region.isEmpty()) return null;
+  const middle = textLetterOffset(shape);
+  const placed = middle.x || middle.z ? keep(region.translate([middle.x, middle.z])) : region;
+  return above.textSilhouette ? withoutHoles(runtime, keep, placed) : placed;
+}
+
+/**
+ * The layer above a name tag layer laid in flush, as a text of its own whose outline is the pocket: fitted like that
+ * layer, round the middle of its own box (textLetterOffset puts it into this layer's). Null when the layer has no pocket.
+ */
+export function flushPocketShape(shape: WorkplaneShape): WorkplaneShape | null {
   const pocket = shape.textFlush?.pocket;
   if (!pocket) return null;
-  const { textKeyring: _keyring, textStroke: _stroke, textSilhouette: _silhouette, ...plain } = shape;
+  const { textKeyring: _keyring, textKeyring2: _keyring2, textStroke: _stroke, textSilhouette: _silhouette, textPlate: _plate, textFlush: _flush, textBack: _back, textBackFill: _fill, textEdge: _edge, textCable: _cable, ...plain } = shape;
   const stroke = pocket.grow > 0 ? { width: pocket.grow, align: "grow" as const, join: pocket.join ?? "round", cap: "flat" as const } : undefined;
   // The letters are fitted into a text's box less its fill's reach and its ear: the layer above has a box of its own
   // round the same letters, and the letters stand where they stand in this layer (off its middle beside an ear).
@@ -400,12 +418,15 @@ function flushPocketRegion(runtime: ManifoldToplevel, keep: Keep, shape: Workpla
     size: Math.max(width, depth),
     ...(stroke ? { textStroke: stroke } : {}),
     ...(pocket.silhouette ? { textSilhouette: true } : {}),
+    // The layer above is a plate: its pocket is a rectangle too, not the letters.
+    ...(pocket.plate ? { textPlate: true } : {}),
   };
-  const region = textRegion(runtime, keep, above);
-  if (!region || region.isEmpty()) return null;
-  const middle = textLetterOffset(shape);
-  const placed = middle.x || middle.z ? keep(region.translate([middle.x, middle.z])) : region;
-  return pocket.silhouette ? withoutHoles(runtime, keep, placed) : placed;
+  return above;
+}
+
+/** The back text of a tag layer as a section in the layer's own x/z plane, for the exact body (stepExport). */
+export function textBackSection(runtime: ManifoldToplevel, keep: (section: CrossSection) => CrossSection, shape: WorkplaneShape): CrossSection | null {
+  return textBackInside(runtime, keep as Keep, shape).region;
 }
 
 /** Triangles with y up as a display body, its normals creased as a 2D kernel extrusion's. */
@@ -448,15 +469,57 @@ function extrudedRegionGeometry(keep: <T extends { delete: () => void }>(item: T
 function geometryIsSolid(runtime: ManifoldToplevel, geometry: THREE.BufferGeometry): boolean {
   const position = geometry.getAttribute("position");
   const index = geometry.getIndex();
-  const count = index ? index.count : position.count;
-  const vertProperties = new Float32Array(position.count * 3);
-  for (let vertex = 0; vertex < position.count; vertex += 1) {
-    vertProperties[vertex * 3] = position.getX(vertex);
-    vertProperties[vertex * 3 + 1] = position.getY(vertex);
-    vertProperties[vertex * 3 + 2] = position.getZ(vertex);
+  const vertCount = position.count;
+  const count = index ? index.count : vertCount;
+  let vertProperties: Float32Array;
+  let triVerts: Uint32Array;
+  // Non-indexed ExtrudeGeometry repeats every vertex ~6x; exact Float32 deduplication cuts mesh.merge() work ~15x with identical topology.
+  if (!index && vertCount > 0 && position.array instanceof Float32Array && !("isInterleavedBufferAttribute" in position && position.isInterleavedBufferAttribute)) {
+    const src = position.array;
+    const u32 = new Uint32Array(src.buffer, src.byteOffset, vertCount * 3);
+    let cap = 16;
+    while (cap < vertCount) cap <<= 1;
+    const mask = cap - 1;
+    const buckets = new Int32Array(cap).fill(-1);
+    const next = new Int32Array(vertCount);
+    const uniqueVerts = new Float32Array(vertCount * 3);
+    const uniqueU32 = new Uint32Array(uniqueVerts.buffer);
+    triVerts = new Uint32Array(vertCount);
+    let uniqueCount = 0;
+    for (let vertex = 0; vertex < vertCount; vertex += 1) {
+      const i = vertex * 3;
+      const bx = u32[i] === 0x80000000 ? 0 : u32[i];
+      const by = u32[i + 1] === 0x80000000 ? 0 : u32[i + 1];
+      const bz = u32[i + 2] === 0x80000000 ? 0 : u32[i + 2];
+      const h = (Math.imul(bx, 73856093) ^ Math.imul(by, 19349663) ^ Math.imul(bz, 83492791)) & mask;
+      let hit = buckets[h];
+      while (hit !== -1) {
+        const hi = hit * 3;
+        if (uniqueU32[hi] === bx && uniqueU32[hi + 1] === by && uniqueU32[hi + 2] === bz) break;
+        hit = next[hit];
+      }
+      if (hit === -1) {
+        hit = uniqueCount++;
+        const hi = hit * 3;
+        uniqueU32[hi] = bx;
+        uniqueU32[hi + 1] = by;
+        uniqueU32[hi + 2] = bz;
+        next[hit] = buckets[h];
+        buckets[h] = hit;
+      }
+      triVerts[vertex] = hit;
+    }
+    vertProperties = uniqueVerts.subarray(0, uniqueCount * 3);
+  } else {
+    vertProperties = new Float32Array(vertCount * 3);
+    for (let vertex = 0; vertex < vertCount; vertex += 1) {
+      vertProperties[vertex * 3] = position.getX(vertex);
+      vertProperties[vertex * 3 + 1] = position.getY(vertex);
+      vertProperties[vertex * 3 + 2] = position.getZ(vertex);
+    }
+    triVerts = new Uint32Array(count);
+    for (let corner = 0; corner < count; corner += 1) triVerts[corner] = index ? index.getX(corner) : corner;
   }
-  const triVerts = new Uint32Array(count);
-  for (let corner = 0; corner < count; corner += 1) triVerts[corner] = index ? index.getX(corner) : corner;
   const mesh = new runtime.Mesh({ numProp: 3, vertProperties, triVerts, tolerance: 0.0001 });
   try {
     mesh.merge();
@@ -471,15 +534,44 @@ function geometryIsSolid(runtime: ManifoldToplevel, geometry: THREE.BufferGeomet
   }
 }
 
+/** Whether no two of these outlines have boxes that meet: then none of them can overlap another. False for a box that is no number. */
+function outlinesStandApart(outlines: [number, number][][][]): boolean {
+  let numbers = true;
+  const boxes = outlines.map((rings) => {
+    let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
+    for (const ring of rings) {
+      for (const [x, z] of ring) {
+        if (!Number.isFinite(x + z)) numbers = false;
+        if (x < minX) minX = x;
+        if (x > maxX) maxX = x;
+        if (z < minZ) minZ = z;
+        if (z > maxZ) maxZ = z;
+      }
+    }
+    return { minX, maxX, minZ, maxZ };
+  });
+  if (!numbers) return false;
+  boxes.sort((a, b) => a.minX - b.minX);
+  const gap = 1e-6;
+  for (let index = 0; index < boxes.length; index += 1) {
+    const box = boxes[index];
+    for (let next = index + 1; next < boxes.length && boxes[next].minX <= box.maxX + gap; next += 1) {
+      if (boxes[next].minZ <= box.maxZ + gap && box.minZ <= boxes[next].maxZ + gap) return false;
+    }
+  }
+  return true;
+}
+
 /**
  * The text as the union of its letters, extruded by the 2D kernel: one closed body whatever the font's outlines do. Some letters
  * are drawn by outlines that touch or cross themselves - the "#" of most fonts, the "f" of Rounded - and the plain mesh built
- * from them is refused by the 3D kernel as "Not manifold" (#916). Null for curved text, for a text with a bevel (the region
- * cannot carry it) and when the kernel makes nothing of it, and, with `onlyIfOverlapping`, when no letters overlap: strokes that
- * cross make solids that overlap, which the kernel takes but a slice of the mesh (the DXF footprint) leaves open.
+ * from them is refused by the 3D kernel as "Not manifold" (#916). Null for a text with a bevel (the region cannot carry it),
+ * for text on a circle when `onlyIfOverlapping` is set (its letters never overlap; on a curve of its own they may), when the kernel makes nothing of it,
+ * and, with `onlyIfOverlapping`, when no letters overlap: strokes that cross make solids that overlap, which the kernel takes
+ * but a slice of the mesh (the DXF footprint) leaves open.
  */
 export function textJoinedGeometry(runtime: ManifoldToplevel, shape: WorkplaneShape, onlyIfOverlapping = false): THREE.BufferGeometry | null {
-  if (shape.kind !== "text" || shape.textCurved || (shape.bevel ?? 0) > 0 || shape.height <= 0) return null;
+  if (shape.kind !== "text" || (onlyIfOverlapping && shape.textCurved && !shape.textPath) || (shape.bevel ?? 0) > 0 || shape.height <= 0) return null;
   const made: { delete: () => void }[] = [];
   const keep = <T extends { delete: () => void }>(item: T): T => {
     made.push(item);
@@ -488,15 +580,17 @@ export function textJoinedGeometry(runtime: ManifoldToplevel, shape: WorkplaneSh
   try {
     const glyphs = textGlyphShapes(shape);
     if (!glyphs) return null;
-    const letters = glyphs.glyphs.map(({ glyph, map }) => {
+    const outlines = glyphs.glyphs.map(({ glyph, map }) => {
       const sampled = glyph.extractPoints(glyphs.curveSegments);
-      const rings = [sampled.shape, ...sampled.holes]
+      return [sampled.shape, ...sampled.holes]
         .map((ring) => ring.map((point) => map(point)))
         .map((ring) => ring.map((point) => [point.x, point.z] as [number, number]))
         .filter((ring) => ring.length >= 3);
-      return rings.length ? keep(new runtime.CrossSection(rings, "EvenOdd")) : null;
-    }).filter((letter): letter is CrossSection => Boolean(letter));
-    if (!letters.length) return null;
+    }).filter((rings) => rings.length > 0);
+    if (!outlines.length) return null;
+    // Outlines whose boxes stand apart share no area, which is all the union below would find out: most plain text, at every key.
+    if (onlyIfOverlapping && outlinesStandApart(outlines)) return null;
+    const letters = outlines.map((rings) => keep(new runtime.CrossSection(rings, "EvenOdd")));
     const joined = keep(runtime.CrossSection.union(letters));
     if (onlyIfOverlapping) {
       // Letters that only touch share an edge and no area; strokes that cross make the parts add up to more than the whole.
@@ -511,18 +605,92 @@ export function textJoinedGeometry(runtime: ManifoldToplevel, shape: WorkplaneSh
   }
 }
 
+/** Whether a plain text's mesh is already closed, remembered by what it is built from (not place, turn or colour). */
+const plainSolidCache = new Map<string, boolean>();
+const PLAIN_SOLID_CACHE_LIMIT = 256;
+
+/** The text settings the key already names one by one. */
+const PLAIN_SOLID_KEY_FIELDS = new Set(["text", "textCurved", "textRadius", "textSize", "textInward", "textFlipped", "textVertical", "textFullCircle", "textArcTight", "textPath", "textSpacing", "textKerning", "textLetterWidth", "textStretch", "textTwoLines"]);
+
+function plainSolidKey(shape: WorkplaneShape) {
+  return JSON.stringify([
+    shape.text ?? "",
+    shape.font ?? "Multilanguage",
+    customFontRevision(shape.font),
+    Boolean(shape.textCurved),
+    shape.textRadius ?? 30,
+    shape.textSize ?? 10,
+    Boolean(shape.textInward),
+    Boolean(shape.textFlipped),
+    Boolean(shape.textVertical),
+    Boolean(shape.textFullCircle),
+    Boolean(shape.textArcTight),
+    shape.textPath ?? null,
+    shape.textSpacing ?? 0,
+    Boolean(shape.textKerning),
+    shape.textLetterWidth ?? 100,
+    Boolean(shape.textStretch),
+    Boolean(shape.textTwoLines),
+    shape.segments ?? null,
+    shape.width,
+    shape.depth,
+    shape.size,
+    shape.height,
+    // What else changes the letters' outline: every other text setting (keyring, plate, logo, stroke, …), so a setting
+    // added later cannot be forgotten here.
+    Object.keys(shape).filter((name) => name.startsWith("text") && !PLAIN_SOLID_KEY_FIELDS.has(name)).sort().map((name) => [name, shape[name as keyof WorkplaneShape]]),
+  ]);
+}
+
+function plainTextIsSolid(runtime: ManifoldToplevel, shape: WorkplaneShape, plain: THREE.BufferGeometry): boolean {
+  const key = plainSolidKey(shape);
+  const known = plainSolidCache.get(key);
+  if (known !== undefined) {
+    plainSolidCache.delete(key);
+    plainSolidCache.set(key, known);
+    return known;
+  }
+  const solid = geometryIsSolid(runtime, plain);
+  plainSolidCache.set(key, solid);
+  if (plainSolidCache.size > PLAIN_SOLID_CACHE_LIMIT) plainSolidCache.delete(plainSolidCache.keys().next().value!);
+  return solid;
+}
+
 /**
  * The text's display geometry: the fill path when the text has a fill mode and the 2D kernel is
  * there, else the filled letters. Before the kernel has loaded the text draws plain and asks for
  * it; the viewport draws the text again once it is there (manifoldRevision in its cache key).
  */
 export function textDisplayGeometry(shape: WorkplaneShape): THREE.BufferGeometry {
+  const geometry = textDisplayGeometryWithoutCable(shape);
+  // A name tag's cable channel (Discussion #2887) is cut along the finished layer, whichever way it was built.
+  return shape.textCable ? withTagCableChannel(loadedManifoldRuntime(), shape, geometry) : geometry;
+}
+
+function textDisplayGeometryWithoutCable(shape: WorkplaneShape): THREE.BufferGeometry {
   if (!textHasFill(shape) && !textHasEdge(shape)) {
     const plain = createTextGeometry(shape);
     // A text whose letters the 3D kernel refuses (the "#", #916) is built from the union of its letters instead, once the kernel is there.
     const kernel = loadedManifoldRuntime();
-    if (!kernel || shape.textCurved || (shape.bevel ?? 0) > 0) return plain;
-    const joined = textJoinedGeometry(kernel, shape, geometryIsSolid(kernel, plain));
+    if (!kernel) {
+      if ((shape.bevel ?? 0) <= 0) {
+        try {
+          requestManifoldRuntime();
+        } catch {
+          // Keep the plain letters when the runtime cannot be requested (e.g. headless unit tests).
+        }
+      }
+      return plain;
+    }
+    if ((shape.bevel ?? 0) > 0) return plain;
+    if (shape.textCurved && !shape.textPath) {
+      if (plainTextIsSolid(kernel, shape, plain)) return plain;
+      const joined = textJoinedGeometry(kernel, shape, false);
+      if (!joined) return plain;
+      plain.dispose();
+      return joined;
+    }
+    const joined = textJoinedGeometry(kernel, shape, plainTextIsSolid(kernel, shape, plain));
     if (!joined) return plain;
     plain.dispose();
     return joined;
@@ -532,7 +700,9 @@ export function textDisplayGeometry(shape: WorkplaneShape): THREE.BufferGeometry
     requestManifoldRuntime();
     return createTextGeometry(shape);
   }
-  if (textHasEdge(shape)) return textEdgeGeometry(runtime, shape) ?? new THREE.BoxGeometry(0.001, shape.height, 0.001);
+  // The edge is lofted from the letters alone: on a layer with a pocket for the layer above (#215) or text on its back
+  // that would fill both in, so there the pocket and the back win and the edge is left off (Antigravity round 36).
+  if (textHasEdge(shape) && !shape.textFlush?.pocket && !shape.textBack) return textEdgeGeometry(runtime, shape) ?? new THREE.BoxGeometry(0.001, shape.height, 0.001);
   // The 2D kernel extrudes the region itself: its mesh is closed whatever the outline looks like, where the
   // pieces built by hand could leave gaps along letters that touch (a line round a block font, #352).
   const closed = textFillClosedGeometry(runtime, shape);
@@ -582,13 +752,13 @@ function keepEdgeHeight(geometry: THREE.BufferGeometry, edge: TextEdge) {
  * strokes are wide would otherwise make every one of them. Asked shallow to deep, the first empty
  * one ends the work.
  */
-function insetSections(region: CrossSection, keep: Keep) {
+function insetSections(region: CrossSection, keep: Keep, arcs = 48) {
   const sections = new Map<number, CrossSection | null>([[0, region]]);
   let emptyFrom = Infinity;
   return (inset: number): CrossSection | null => {
     if (inset >= emptyFrom) return null;
     if (!sections.has(inset)) {
-      const section = keep(region.offset(-inset, "Round", 2, 48));
+      const section = keep(region.offset(-inset, "Round", 2, arcs));
       if (section.area() <= 1e-9) {
         emptyFrom = inset;
         sections.set(inset, null);
@@ -602,6 +772,67 @@ function insetSections(region: CrossSection, keep: Keep) {
 
 /** The insets of a profile from shallow to deep, each once: the order insetSections works best in. */
 const insetsShallowFirst = (profile: { inset: number }[]) => [...new Set(profile.map((point) => point.inset))].sort((a, b) => a - b);
+
+/** How far the outlines of an edged text are simplified for the STEP file, in mm: a fraction of a print line. */
+const EDGE_EXPORT_TOLERANCE = 0.02;
+
+/**
+ * A text with a rounded or chamfered letter edge as the STEP file gets it (stepExport): one closed mesh for each piece
+ * of its outline, built like the drawn one but with fewer, longer facets, as every facet becomes a face of the file.
+ * A piece whose outlines the loft cannot follow is built in steps alone, not the whole word. Null when nothing is left.
+ */
+export function textEdgeExportPieces(runtime: ManifoldToplevel, shape: WorkplaneShape): { positions: number[]; indices: number[] }[] | null {
+  const edge = normalizeTextEdge(shape.textEdge);
+  if (!edge || shape.height <= 0) return null;
+  const made: { delete: () => void }[] = [];
+  const keep = <T extends { delete: () => void }>(item: T): T => {
+    made.push(item);
+    return item;
+  };
+  try {
+    const region = textBodyRegion(runtime, keep as Keep, shape);
+    if (!region) return null;
+    const size = builtEdgeSize(edge, shape.height);
+    const roundSteps = Math.min(5, Math.max(2, Math.ceil(size / 0.18)));
+    const pieces: { positions: number[]; indices: number[] }[] = [];
+    for (const piece of region.decompose().map(keep)) {
+      const simplified = keep(piece.simplify(Math.min(EDGE_EXPORT_TOLERANCE, size / 10)));
+      const outline = simplified.area() > 1e-9 ? simplified : piece;
+      const sectionAt = insetSections(outline, keep as Keep, 12);
+      // One array per inset so identical levels across a straight wall share a reference (textEdgeLoft).
+      const ringsByInset = new Map<number, { x: number; z: number }[][] | null>();
+      const ringsAt = (inset: number) => {
+        if (!ringsByInset.has(inset)) {
+          const section = sectionAt(inset);
+          ringsByInset.set(inset, section ? section.toPolygons().map((polygon) => polygon.map(([x, z]) => ({ x, z }))) : null);
+        }
+        return ringsByInset.get(inset) ?? null;
+      };
+      const skinOf = (steps: number) => {
+        const profile = textEdgeProfile(edge, size, shape.height, steps);
+        if (insetsShallowFirst(profile).some((inset) => !ringsAt(inset))) return null;
+        return loftedTextEdge(profile.map((point) => ringsAt(point.inset)!), profile.map((point) => point.height));
+      };
+      const skin = edge.kind === "chamfer"
+        ? skinOf(1) ?? (sectionAt(size) ? skinOf(Math.min(5, Math.max(2, Math.ceil(size / 0.25)))) : null)
+        : skinOf(roundSteps);
+      let mesh = skin;
+      if (mesh) {
+        const indexed = new THREE.BufferGeometry();
+        indexed.setAttribute("position", new THREE.Float32BufferAttribute(mesh.positions, 3));
+        indexed.setIndex(mesh.indices);
+        if (!geometryIsSolid(runtime, indexed)) mesh = null;
+        indexed.dispose();
+      }
+      mesh ??= textEdgeSlabMesh(runtime, keep, edge, size, shape.height, sectionAt);
+      // A crumb thinner than the first step of its edge: the drawn text has none there either.
+      if (mesh) pieces.push(mesh);
+    }
+    return pieces.length ? pieces : null;
+  } finally {
+    new Set(made).forEach((item) => item.delete());
+  }
+}
 
 /**
  * The text with the edge of its letters rounded or chamfered (#225), on the top, the bottom or
@@ -647,9 +878,13 @@ export function textEdgeGeometry(runtime: ManifoldToplevel, shape: WorkplaneShap
       const indexed = new THREE.BufferGeometry();
       indexed.setAttribute("position", new THREE.Float32BufferAttribute(skin.positions, 3));
       indexed.setIndex(skin.indices);
-      const geometry = toCreasedNormals(indexed, THREE.MathUtils.degToRad(12));
-      geometry.computeBoundingBox();
-      return keepEdgeHeight(geometry, edge);
+      if (geometryIsSolid(runtime, indexed)) {
+        const geometry = toCreasedNormals(indexed, THREE.MathUtils.degToRad(12));
+        indexed.dispose();
+        geometry.computeBoundingBox();
+        return keepEdgeHeight(geometry, edge);
+      }
+      indexed.dispose();
     }
     const slabs = textEdgeSlabGeometry(runtime, keep, edge, size, shape.height, sectionAt);
     return slabs ? keepEdgeHeight(slabs, edge) : null;
@@ -699,14 +934,14 @@ export function textEdgeFootFloats(shape: WorkplaneShape): boolean | null {
  * the skin already made (`sectionAt`) and leaves what it makes to `keep`, which deletes them.
  * Null when the letters leave nothing to stand on.
  */
-function textEdgeSlabGeometry(
+function textEdgeSlabMesh(
   runtime: ManifoldToplevel,
   keep: <T extends { delete: () => void }>(item: T) => T,
   edge: TextEdge,
   size: number,
   height: number,
   sectionAt: (inset: number) => CrossSection | null,
-): THREE.BufferGeometry | null {
+): { positions: number[]; indices: number[] } | null {
   const steps = edge.kind === "chamfer"
     ? Math.min(MAX_CHAMFER_SLAB_STEPS, Math.max(MIN_EDGE_STEPS, Math.ceil(size / CHAMFER_SLAB_STEP)))
     : Math.min(MAX_EDGE_STEPS, Math.max(MIN_EDGE_STEPS, Math.ceil(size / EDGE_STEP)));
@@ -732,10 +967,17 @@ function textEdgeSlabGeometry(
   for (let offset = 0; offset + 2 < mesh.vertProperties.length; offset += mesh.numProp) {
     positions.push(mesh.vertProperties[offset], mesh.vertProperties[offset + 1], mesh.vertProperties[offset + 2]);
   }
+  return { positions, indices: Array.from(mesh.triVerts) };
+}
+
+function textEdgeSlabGeometry(...args: Parameters<typeof textEdgeSlabMesh>): THREE.BufferGeometry | null {
+  const mesh = textEdgeSlabMesh(...args);
+  if (!mesh) return null;
   const indexed = new THREE.BufferGeometry();
-  indexed.setAttribute("position", new THREE.Float32BufferAttribute(positions, 3));
-  indexed.setIndex(Array.from(mesh.triVerts));
+  indexed.setAttribute("position", new THREE.Float32BufferAttribute(mesh.positions, 3));
+  indexed.setIndex(mesh.indices);
   const geometry = toCreasedNormals(indexed, THREE.MathUtils.degToRad(12));
+  indexed.dispose();
   geometry.computeBoundingBox();
   return geometry;
 }

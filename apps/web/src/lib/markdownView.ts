@@ -60,6 +60,13 @@ export type MarkdownBlock =
 /** How deep quotes, lists and emphasis may nest before the rest is taken as plain text. */
 export const MAX_DEPTH = 12;
 
+/**
+ * Total table cells parsed in one document before further rows fall back to plain text: a wide header
+ * followed by short "|" rows pads every row to the header's width, so a few kilobytes would otherwise
+ * expand into millions of cells and DOM nodes.
+ */
+export const MAX_TABLE_CELLS = 50_000;
+
 // ---------------------------------------------------------------------------------------------
 // Links
 // ---------------------------------------------------------------------------------------------
@@ -104,8 +111,8 @@ type InlineScan = {
   text: string;
   /** Each `[` that has its `]`, by position, matched once with a stack. */
   brackets: Map<number, number>;
-  /** The positions of every `)` in order, made when a link first needs one. */
-  parens: number[] | null;
+  /** The positions of every `(` and of every `)` in order, made when a link first needs them. */
+  parens: { open: number[]; close: number[] } | null;
   /** For a marker or a run of backticks: the position from which it was looked for and is not there. */
   missing: Map<string, number>;
 };
@@ -142,6 +149,30 @@ function backtickRun(text: string, index: number) {
   return BACKTICKS.exec(text)?.[0] ?? "";
 }
 
+/** The positions of every `(` and `)` of a text, read once. */
+function parenPositions(text: string) {
+  const open: number[] = [];
+  const close: number[] = [];
+  for (let index = 0; index < text.length; index += 1) {
+    const code = text.charCodeAt(index);
+    if (code === 40) open.push(index);
+    else if (code === 41) close.push(index);
+  }
+  return { open, close };
+}
+
+/** How many of the sorted positions are at or before `limit`, found by halving. */
+function countUpTo(positions: number[], limit: number) {
+  let low = 0;
+  let high = positions.length;
+  while (low < high) {
+    const middle = (low + high) >> 1;
+    if (positions[middle] <= limit) low = middle + 1;
+    else high = middle;
+  }
+  return low;
+}
+
 /**
  * A link's target written right after its label: `(url)` or `(url "title")`, the title being dropped.
  * Returns the address and where the text goes on, or null when there is no such part.
@@ -150,23 +181,20 @@ function linkTarget(scan: InlineScan, from: number): { url: string; end: number 
   const { text } = scan;
   if (text[from] !== "(") return null;
   // The first ")" after the "(", found by halving the sorted list of them rather than by reading on.
-  const parens = (scan.parens ??= Array.from(text.matchAll(/\)/g), (match) => match.index!));
-  let low = 0;
-  let high = parens.length;
-  while (low < high) {
-    const middle = (low + high) >> 1;
-    if (parens[middle] <= from) low = middle + 1;
-    else high = middle;
-  }
+  const parens = (scan.parens ??= parenPositions(text));
+  let low = countUpTo(parens.close, from);
+  const opensBefore = countUpTo(parens.open, from);
   // An address may hold parentheses of its own ("https://en.wikipedia.org/wiki/Nut_(hardware)"): while
   // more have opened than closed, the next ")" is still part of it. A few levels are enough for any
-  // real address and keep this short whatever the text holds.
-  let close = parens[low];
+  // real address and keep this short whatever the text holds. Both are counted from the lists of
+  // positions, never by reading the text in between: a text of thousands of "[a](" with a ")" only at
+  // its very end would otherwise be read to that end once for each of them. Up to the ")" tried at
+  // `level`, exactly `level` others have closed.
+  let close: number | undefined = parens.close[low];
   for (let level = 0; close !== undefined && level < 4; level += 1) {
-    const inside = text.slice(from + 1, close);
-    if (inside.split("(").length <= inside.split(")").length) break;
+    if (countUpTo(parens.open, close) - opensBefore <= level) break;
     low += 1;
-    close = parens[low];
+    close = parens.close[low];
   }
   if (close === undefined) return null;
   const inside = text.slice(from + 1, close).trim();
@@ -197,7 +225,7 @@ const SPECIAL = /[\\`![<*_~]/g;
  * The text of one block as inline pieces. It walks the text once; at each special character it
  * looks for the end of what that character starts, and when there is none the character is text.
  */
-export function parseMarkdownInline(text: string, depth = 0): MarkdownInline[] {
+export function parseMarkdownInline(text: string, depth = 0, inLink = false): MarkdownInline[] {
   const out: MarkdownInline[] = [];
   if (depth >= MAX_DEPTH) {
     pushText(out, text);
@@ -238,17 +266,17 @@ export function parseMarkdownInline(text: string, depth = 0): MarkdownInline[] {
       }
     }
 
-    if (char === "[") {
+    if (char === "[" && !inLink) {
       const close = scan.brackets.get(index);
       const target = close !== undefined ? linkTarget(scan, close + 1) : null;
       if (close !== undefined && target) {
-        out.push({ type: "link", href: safeMarkdownHref(target.url), children: parseMarkdownInline(text.slice(index + 1, close), depth + 1) });
+        out.push({ type: "link", href: safeMarkdownHref(target.url), children: parseMarkdownInline(text.slice(index + 1, close), depth + 1, true) });
         index = target.end;
         continue;
       }
     }
 
-    if (char === "<") {
+    if (char === "<" && !inLink) {
       AUTOLINK.lastIndex = index;
       const autolink = AUTOLINK.exec(text);
       if (autolink) {
@@ -268,7 +296,7 @@ export function parseMarkdownInline(text: string, depth = 0): MarkdownInline[] {
       const opens = !insideWord && /\S/.test(text[index + marker.length] ?? "");
       const close = opens ? findClosing(scan, marker, index + marker.length) : -1;
       if (close > 0) {
-        out.push({ type, children: parseMarkdownInline(text.slice(index + marker.length, close), depth + 1) });
+        out.push({ type, children: parseMarkdownInline(text.slice(index + marker.length, close), depth + 1, inLink) });
         index = close + marker.length;
         continue;
       }
@@ -363,11 +391,13 @@ function startsBlock(line: string) {
   return HEADING.test(line) || FENCE.test(line) || RULE.test(line) || QUOTE.test(line) || LIST_ITEM.test(line);
 }
 
+type ParseBudget = { tableCells: number };
+
 /**
  * A whole file as blocks. Line endings of any system are accepted; a tab counts as four spaces for
  * the indentation of lists.
  */
-export function parseMarkdown(source: string, depth = 0): MarkdownBlock[] {
+export function parseMarkdown(source: string, depth = 0, budget: ParseBudget = { tableCells: 0 }): MarkdownBlock[] {
   const lines = source.replace(/\r\n?/g, "\n").replace(/\t/g, "    ").split("\n");
   const blocks: MarkdownBlock[] = [];
   let index = 0;
@@ -409,33 +439,35 @@ export function parseMarkdown(source: string, depth = 0): MarkdownBlock[] {
     if (QUOTE.test(line)) {
       const quoted: string[] = [];
       while (index < lines.length && lines[index].trim() && QUOTE.test(lines[index])) { quoted.push(lines[index].replace(QUOTE, "")); index += 1; }
-      blocks.push({ type: "quote", children: parseMarkdown(quoted.join("\n"), depth + 1) });
+      blocks.push({ type: "quote", children: parseMarkdown(quoted.join("\n"), depth + 1, budget) });
       continue;
     }
 
     // A table: a line with "|" whose next line is a divider with as many cells.
     const head = line.includes("|") ? tableCells(line) : null;
-    if (head && isTableDivider(lines[index + 1], head.length)) {
+    if (head && budget.tableCells + head.length <= MAX_TABLE_CELLS && isTableDivider(lines[index + 1], head.length)) {
       const align = tableCells(lines[index + 1]).map((cell) => {
         const left = cell.startsWith(":");
         const right = cell.endsWith(":");
         return left && right ? "center" : right ? "right" : left ? "left" : null;
       });
+      budget.tableCells += head.length;
       index += 2;
       const rows: MarkdownInline[][][] = [];
-      while (index < lines.length && lines[index].trim() && lines[index].includes("|")) {
+      while (index < lines.length && lines[index].trim() && lines[index].includes("|") && budget.tableCells + head.length <= MAX_TABLE_CELLS) {
         const cells = tableCells(lines[index]);
+        budget.tableCells += head.length;
         // Every row has as many cells as the head: missing ones are empty, extra ones are dropped.
-        rows.push(head.map((_, column) => parseMarkdownInline(cells[column] ?? "", depth)));
+        rows.push(head.map((_, column) => (cells[column] ? parseMarkdownInline(cells[column], depth) : [])));
         index += 1;
       }
-      blocks.push({ type: "table", align: head.map((_, column) => align[column] ?? null), head: head.map((cell) => parseMarkdownInline(cell, depth)), rows });
+      blocks.push({ type: "table", align: head.map((_, column) => align[column] ?? null), head: head.map((cell) => (cell ? parseMarkdownInline(cell, depth) : [])), rows });
       continue;
     }
 
     const item = LIST_ITEM.exec(line);
     if (item) {
-      index = parseList(lines, index, depth, blocks);
+      index = parseList(lines, index, depth, blocks, budget);
       continue;
     }
 
@@ -454,7 +486,7 @@ export function parseMarkdown(source: string, depth = 0): MarkdownBlock[] {
  * an empty line inside the list is kept when the list goes on after it. The items' content is read
  * again as blocks, one level deeper.
  */
-function parseList(lines: string[], start: number, depth: number, blocks: MarkdownBlock[]) {
+function parseList(lines: string[], start: number, depth: number, blocks: MarkdownBlock[], budget: ParseBudget) {
   const first = LIST_ITEM.exec(lines[start])!;
   const ordered = first[3] !== undefined;
   const items: MarkdownListItem[] = [];
@@ -488,7 +520,7 @@ function parseList(lines: string[], start: number, depth: number, blocks: Markdo
     // "[ ] " or "[x] " at the start makes the item a task.
     const task = /^\[([ xX])\][ \t]+/.exec(body[0]);
     if (task) body[0] = body[0].slice(task[0].length);
-    items.push({ checked: task ? task[1] !== " " : null, children: parseMarkdown(body.join("\n"), depth + 1) });
+    items.push({ checked: task ? task[1] !== " " : null, children: parseMarkdown(body.join("\n"), depth + 1, budget) });
   }
   blocks.push({ type: "list", ordered, start: ordered ? Number(first[3]) : 1, items });
   return index;

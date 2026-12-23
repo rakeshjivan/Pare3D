@@ -141,9 +141,9 @@ function leadForRoom(room: number, undercut: number, retain: number, withCatch: 
 /** What the hook's fields make in its box (the catch's box for "Catch"): every measure within what fits. */
 export function snapFitPlan(shape: SnapFitFields): SnapFitPlan {
   const part = normalizeSnapFitPart(shape.snapFitPart);
-  const width = Math.max(0.5, shape.width);
-  const height = Math.max(1, shape.height);
-  const depth = Math.max(0.5, shape.depth ?? shape.width);
+  const width = Math.max(0.5, finite(shape.width) ? shape.width : 0.5);
+  const height = Math.max(1, finite(shape.height) ? shape.height : 1);
+  const depth = Math.max(0.5, finite(shape.depth) ? shape.depth : width);
   const askedThickness = clamp(finite(shape.snapFitThickness) ? shape.snapFitThickness : DEFAULT_SNAP_FIT_THICKNESS, MIN_SNAP_FIT_THICKNESS, MAX_SNAP_FIT_THICKNESS);
   const askedUndercut = clamp(finite(shape.snapFitUndercut) ? shape.snapFitUndercut : DEFAULT_SNAP_FIT_UNDERCUT, MIN_SNAP_FIT_UNDERCUT, MAX_SNAP_FIT_UNDERCUT);
   const askedClearance = clamp(finite(shape.snapFitClearance) ? shape.snapFitClearance : DEFAULT_SNAP_FIT_CLEARANCE, 0, 2);
@@ -188,7 +188,9 @@ export function snapFitPlan(shape: SnapFitFields): SnapFitPlan {
     lead: part !== "catch" && lead > askedLead + 1e-6,
     clearance: both && clearance < askedClearance - 1e-6,
   };
-  const fillet = foot > 0 ? Math.min(thickness / 2, 1) : 0;
+  // The fillet climbs the arm's back from the foot: on a hook only a millimetre or two high it has to stay below the top,
+  // or the outline would cross itself.
+  const fillet = foot > 0 ? Math.max(0, Math.min(thickness / 2, 1, height - foot - 0.1)) : 0;
   const rad = Math.PI / 180;
   const slopeRun = undercut / Math.tan(lead * rad);
   const holdRun = snapFitHoldRise(undercut, retain);

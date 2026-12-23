@@ -107,7 +107,7 @@ export function adaptiveResolution(state: object, canvas?: HTMLElement) {
     const created = { base, low: false, lastMotion: -Infinity };
     entry = created;
     adaptiveResolutionStates.set(state, created);
-    if (canvas && typeof window !== "undefined") {
+    if (typeof canvas?.addEventListener === "function" && typeof window !== "undefined") {
       let held = false;
       const mark = () => {
         created.lastMotion = performance.now();

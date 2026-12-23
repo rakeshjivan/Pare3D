@@ -428,7 +428,13 @@ html[data-theme="dark"] .markdown-image {
 .whats-new-window .shortcuts-modal-card {
   width: min(440px, calc(100vw - 32px));
   max-height: calc(100vh - 148px);
+  max-height: calc(100dvh - 148px);
   pointer-events: auto;
+}
+
+/* The list first and the footer below it: the shortcut list, whose card this is, has its search box first. */
+.whats-new-window .shortcuts-modal-card .workspace-modal-content {
+  grid-template-rows: minmax(0, 1fr) auto;
 }
 
 .whats-new-window-body {
@@ -438,4 +444,9 @@ html[data-theme="dark"] .markdown-image {
 .whats-new-window-footer {
   justify-content: flex-end;
   min-height: 0;
+}
+
+/* The clip among the favourites (Discussion #2327) carries the same dot. */
+.toolbar-icon.has-attachments {
+  position: relative;
 }

@@ -1,7 +1,12 @@
 import { createServer, type Server } from "node:http";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { handleBridge } from "../../mac/ai/bridge.mjs";
-import { chatgptTools } from "../../mac/ai/ai.mjs";
+import { clientConnected, handleBridge } from "../../mac/ai/bridge.mjs";
+import { SERVER_FILES } from "../../mac/ai/ai.mjs";
+import { unzipSync, strFromU8 } from "fflate";
+import { claudeExtension } from "../../scripts/build-claude-extension.mjs";
+import { tools as everyTool } from "../../scripts/layerling-mcp-tools.mjs";
+import { pareTools, resolvePareCall } from "../../scripts/pare-mcp-tools.mjs";
+import { LEFT_OUT_KINDS, pareLibraryShapes } from "@/lib/editorShared";
 
 let server: Server;
 let base = "";
@@ -36,11 +41,46 @@ describe("the desktop app's editor bridge for AI design (build 126)", () => {
     expect(await command).toMatchObject({ ok: true, data: { shapeCount: 0 } });
   });
 
-  it("gives ChatGPT a compact tool set that still reaches every editor tool", async () => {
-    const tools = await chatgptTools();
-    const names = tools.map((tool: { name: string }) => tool.name);
-    expect(names).toContain("layerling_create_shape");
+  it("knows when Claude is connected", async () => {
+    expect(clientConnected()).toBe(false);
+    await post({ type: "client" });
+    expect(clientConnected()).toBe(true);
+  });
+
+  it("frees a waiting poll when the page says it is going away", async () => {
+    await post({ type: "heartbeat", editor: { editorId: "e2", editorNumber: 2, projectName: "Other" } });
+    const polled = post({ type: "poll", editorId: "e2" });
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(await post({ type: "leave", editorId: "e2" })).toEqual({ ok: true });
+    expect(await polled).toEqual({ command: null });
+  });
+});
+
+describe("what Claude is given (build 141)", () => {
+  const tools = pareTools(everyTool) as { name: string; description: string }[];
+
+  it("is a compact tool set in Pare's own words that still reaches every editor tool", () => {
+    const names = tools.map((tool) => tool.name);
+    expect(names).toContain("pare_create_shape");
     expect(names).toContain("pare_use_tool");
+    expect(names.every((name) => name.startsWith("pare_"))).toBe(true);
+    expect(JSON.stringify(tools)).not.toMatch(/layerling/i);
     expect(JSON.stringify(tools).length).toBeLessThan(120_000);
+  });
+
+  it("does not offer the kinds Pare leaves out", () => {
+    const create = JSON.stringify(tools.find((tool) => tool.name === "pare_create_shape"));
+    for (const kind of LEFT_OUT_KINDS) expect(create).not.toContain(`"${kind}"`);
+    expect(pareLibraryShapes.some((shape) => LEFT_OUT_KINDS.has(shape.kind))).toBe(false);
+    expect(pareLibraryShapes.length).toBeGreaterThan(40);
+    expect(() => resolvePareCall(everyTool, "pare_create_shape", { kind: "brick" })).toThrow(/no shape of the kind brick/);
+  });
+
+  it("is packed as an extension with its manifest and server", async () => {
+    const files = unzipSync(await claudeExtension(141));
+    const manifest = JSON.parse(strFromU8(files["manifest.json"]));
+    expect(manifest.version).toBe("1.141.0");
+    expect(files[manifest.server.entry_point]).toBeTruthy();
+    for (const name of SERVER_FILES) expect(files[`server/${name}`]).toBeTruthy();
   });
 });

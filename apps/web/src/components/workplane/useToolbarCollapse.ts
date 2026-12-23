@@ -1,6 +1,8 @@
 import { useEffect, useLayoutEffect, useRef, type RefObject } from "react";
 import { groupsToCollapse } from "@/lib/toolbarCollapse";
 import { subscribeToToolbarSize } from "@/lib/toolbarSize";
+import { editorStageActive } from "@/lib/editorKeyTargets";
+import { escapeWasHandled, markEscapeHandled } from "@/lib/escapeHandled";
 
 /** How long the pointer rests on a folded group before it opens, and how long it may be away before it closes, in ms. */
 const OPEN_DELAY = 120;
@@ -75,13 +77,20 @@ export function useToolbarCollapse(contentRef: RefObject<HTMLElement | null>, en
       section.querySelector("[data-collapse-trigger]")?.setAttribute("aria-expanded", "true");
       // Near the right edge the tools open towards the left, so none of them lies outside the window.
       const tools = section.querySelector<HTMLElement>(":scope > .toolbar-section-tools:not(.toolbar-collapse-box), :scope > .action-buttons");
-      if (tools && tools.getBoundingClientRect().right > window.innerWidth - 8) section.setAttribute("data-open", "end");
+      // Measured from its own place, never from a push left over from before.
+      tools?.style.removeProperty("margin-right");
+      if (tools && tools.getBoundingClientRect().right > window.innerWidth - 8) {
+        section.setAttribute("data-open", "end");
+        // Wider than the room left of its group's right edge (a long list of favourites on a narrow window), the box
+        // ran out on the left: it is pushed right as far as the window allows.
+        const left = tools.getBoundingClientRect().left;
+        if (left < 8) tools.style.marginRight = `${Math.round(left - 8)}px`;
+      }
     };
     function close(section: HTMLElement) {
       window.clearTimeout(timers.get(section));
       openedByHover.delete(section);
-      section.removeAttribute("data-open");
-      section.querySelector("[data-collapse-trigger]")?.setAttribute("aria-expanded", "false");
+      resetOpenBox(section);
     }
 
     const onPointerOver = (event: PointerEvent) => {
@@ -119,14 +128,20 @@ export function useToolbarCollapse(contentRef: RefObject<HTMLElement | null>, en
       if (!(event.target instanceof Node) || !content.contains(event.target)) closeAll();
       else if (!folded(event.target)) closeAll();
     };
+    // An Escape that closes an opened group is used up, so the tool or the selection behind it stays (round 35);
+    // with no group open it goes on to the editor. On document, so it runs before the editor's listener on window.
     const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") closeAll();
+      if (event.isComposing || event.keyCode === 229) return;
+      if (event.key !== "Escape" || event.defaultPrevented || escapeWasHandled(event) || !editorStageActive()) return;
+      if (!content.querySelector(".toolbar-section[data-open]")) return;
+      closeAll();
+      markEscapeHandled(event);
     };
     content.addEventListener("pointerover", onPointerOver);
     content.addEventListener("pointerout", onPointerOut);
     content.addEventListener("click", onClick);
     document.addEventListener("pointerdown", onOutside, true);
-    window.addEventListener("keydown", onKey);
+    document.addEventListener("keydown", onKey);
     return () => {
       observer?.disconnect();
       stopSizeChange();
@@ -135,9 +150,19 @@ export function useToolbarCollapse(contentRef: RefObject<HTMLElement | null>, en
       content.removeEventListener("pointerout", onPointerOut);
       content.removeEventListener("click", onClick);
       document.removeEventListener("pointerdown", onOutside, true);
-      window.removeEventListener("keydown", onKey);
+      document.removeEventListener("keydown", onKey);
     };
   }, [contentRef]);
+}
+
+/**
+ * A group's opened box shut: its push back inside a narrow window goes with it, or unfolded on a wider window it
+ * covered the next group, and opened again it was measured from where the push had left it.
+ */
+function resetOpenBox(section: HTMLElement) {
+  section.removeAttribute("data-open");
+  section.querySelector("[data-collapse-trigger]")?.setAttribute("aria-expanded", "false");
+  section.querySelector<HTMLElement>(":scope > .toolbar-section-tools:not(.toolbar-collapse-box), :scope > .action-buttons")?.style.removeProperty("margin-right");
 }
 
 /**
@@ -147,7 +172,7 @@ export function useToolbarCollapse(contentRef: RefObject<HTMLElement | null>, en
 function fitToolbar(content: HTMLElement, enabled: boolean) {
   const sections = [...content.querySelectorAll<HTMLElement>(".toolbar-section")];
   sections.forEach((section) => {
-    section.removeAttribute("data-open");
+    if (section.hasAttribute("data-open")) resetOpenBox(section);
     if (section.dataset.fold === "always" && section.dataset.collapse) section.setAttribute("data-collapsed", "");
     else section.removeAttribute("data-collapsed");
   });

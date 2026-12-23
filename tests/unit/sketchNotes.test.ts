@@ -56,6 +56,12 @@ describe("a note on an extruded sketch", () => {
     near(noteAnchorWorld(extruded(), anchor), { x: 40, y: 10, z: -15 });
   });
 
+  it("opens at the size of a sketch that was scaled since the body was built (Antigravity on #2431)", () => {
+    const base = sketchNoteFrame(extruded(), "extrude", square);
+    const scaled = sketchNoteFrame(extruded(), "extrude", square, undefined, [2, 3, 2]);
+    expect(scaled.size).toEqual([base.size[0] * 2, base.size[1] * 3, base.size[2] * 2]);
+  });
+
   it("comes back to the same spot in the sketch, resized in 3D as well", () => {
     const anchor = sketchNoteAnchor({ x: 12, z: 28 }, frame);
     const stretched = sketchNoteFrame(extruded({ width: 80, height: 30 }), "extrude", square);
@@ -154,5 +160,25 @@ describe("the design's notes when the sketch is finished", () => {
   it("leaves the others alone for a new sketch body", () => {
     const next = notesWithSketchNotes(notes, null, body, [{ id: "n9", text: "new", x: 10, z: 10 }], frame);
     expect(next.map((note) => note.id)).toEqual(["n1", "n2", "p1", "n3", "n4", "n9"]);
+  });
+
+  it("skips guide lines when numbering and filtering sketch notes (#128)", () => {
+    const withGuideLine: WorkplaneNote[] = [
+      pin("n1", "other"),
+      { id: "g1", text: "", x: -100, y: 10, z: 0, x2: 100, y2: 10, z2: 0, kind: "line", collapsed: true },
+      pin("n2", "body"),
+      { id: "g2", text: "", x: 0, y: 10, z: -100, x2: 0, y2: 10, z2: 100, kind: "line", collapsed: true, anchor: { shapeId: "body", normalized: [0, 0.5, 0] } },
+      { id: "p1", text: "", x: 1, y: 2, z: 3, kind: "point" },
+      pin("n3", "body"),
+    ];
+    expect(sketchNotesFromBody(withGuideLine, body, frame).map((note) => note.id)).toEqual(["n2", "n3"]);
+    const sketchNotes: SketchNote[] = [
+      { id: "n2", text: "first", x: 10, z: 10 },
+      { id: "n3", text: "second", x: 40, z: 25 },
+      { id: "n9", text: "new", x: 20, z: 20 },
+    ];
+    expect([...sketchNoteNumbers(withGuideLine, "body", sketchNotes)]).toEqual([["n2", 2], ["n3", 3], ["n9", 4]]);
+    const next = notesWithSketchNotes(withGuideLine, "body", body, sketchNotes, frame);
+    expect(next.map((note) => note.id)).toEqual(["n1", "g1", "n2", "g2", "p1", "n3", "n9"]);
   });
 });

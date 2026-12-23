@@ -403,13 +403,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
         }
     }
 
-    /// Build 126: speaking a request in the AI panel needs the microphone. Only Pare's own page (this
-    /// computer's server) gets it; macOS still asks the person once.
-    func webView(_ webView: WKWebView, requestMediaCapturePermissionFor origin: WKSecurityOrigin, initiatedByFrame frame: WKFrameInfo, type: WKMediaCaptureType, decisionHandler: @escaping (WKPermissionDecision) -> Void) {
-        let local = origin.host == "127.0.0.1" || origin.host == "localhost"
-        decisionHandler(local && type == .microphone ? .grant : .deny)
-    }
-
     /// Fork (build 32): WebKit asks its embedder before letting the page's storage grow past its quota
     /// (Safari shows a prompt; an app that does not answer is refused, and saving failed with "not
     /// enough space for domain"). The designs now live on disk through the server, but anything still

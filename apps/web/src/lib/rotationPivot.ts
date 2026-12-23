@@ -2,6 +2,7 @@ import * as THREE from "three";
 import { quaternionForShape } from "@/lib/geometryRotation";
 import { mirrorSign, normalizeDegrees, shapeDepth, shapeHasExtrudeDeform, shapeWidth } from "@/lib/workplaneShapes";
 import type { WorkplaneShape } from "@/types/layerling";
+import { triangleGraph } from "@/lib/roundFaceAxis";
 
 export type PivotPoint = { x: number; y: number; z: number };
 
@@ -77,6 +78,11 @@ export function pivotAfterJoin(drawn: PivotPoint, face: { point: PivotPoint; nor
 export function planarFaceCentroid(positions: ArrayLike<number>, hitTriangle: number): PivotPoint | null {
   const face = planarFaceTriangles(positions, hitTriangle);
   if (!face) return null;
+  return planarFaceCentroidOf(positions, face);
+}
+
+/** The centre of area of a face already found, so a caller that has it does not search the mesh for it again. */
+export function planarFaceCentroidOf(positions: ArrayLike<number>, face: { triangles: number[]; areas: ArrayLike<number> }): PivotPoint | null {
   let weight = 0;
   let cx = 0;
   let cy = 0;
@@ -89,6 +95,8 @@ export function planarFaceCentroid(positions: ArrayLike<number>, hitTriangle: nu
     cy += area * (positions[o + 1] + positions[o + 4] + positions[o + 7]) / 3;
     cz += area * (positions[o + 2] + positions[o + 5] + positions[o + 8]) / 3;
   });
+  // No triangle found in the hit one's own plane (a sliver of a chamfer): no middle, not a NaN pivot.
+  if (!(weight > 0)) return null;
   return { x: cx / weight, y: cy / weight, z: cz / weight };
 }
 
@@ -105,46 +113,13 @@ export function planarFaceTriangles(positions: ArrayLike<number>, hitTriangle: n
     return null;
   }
 
-  const normals = new Float64Array(triangleCount * 3);
-  const areas = new Float64Array(triangleCount);
-  let minX = Number.POSITIVE_INFINITY;
-  let maxX = Number.NEGATIVE_INFINITY;
-  let minY = Number.POSITIVE_INFINITY;
-  let maxY = Number.NEGATIVE_INFINITY;
-  let minZ = Number.POSITIVE_INFINITY;
-  let maxZ = Number.NEGATIVE_INFINITY;
-  for (let triangle = 0; triangle < triangleCount; triangle += 1) {
-    const o = triangle * 9;
-    const ux = positions[o + 3] - positions[o];
-    const uy = positions[o + 4] - positions[o + 1];
-    const uz = positions[o + 5] - positions[o + 2];
-    const vx = positions[o + 6] - positions[o];
-    const vy = positions[o + 7] - positions[o + 1];
-    const vz = positions[o + 8] - positions[o + 2];
-    const nx = uy * vz - uz * vy;
-    const ny = uz * vx - ux * vz;
-    const nz = ux * vy - uy * vx;
-    const length = Math.hypot(nx, ny, nz);
-    areas[triangle] = length / 2;
-    if (length > 0) {
-      normals[triangle * 3] = nx / length;
-      normals[triangle * 3 + 1] = ny / length;
-      normals[triangle * 3 + 2] = nz / length;
-    }
-    for (let corner = 0; corner < 9; corner += 3) {
-      minX = Math.min(minX, positions[o + corner]);
-      maxX = Math.max(maxX, positions[o + corner]);
-      minY = Math.min(minY, positions[o + corner + 1]);
-      maxY = Math.max(maxY, positions[o + corner + 1]);
-      minZ = Math.min(minZ, positions[o + corner + 2]);
-      maxZ = Math.max(maxZ, positions[o + corner + 2]);
-    }
-  }
+  // Normals, areas and the box from the graph kept for the same world corners (round 35, 8): hovering a face asked
+  // for all of them again on every triangle crossed.
+  const { normals, areas, extent } = triangleGraph(positions);
   if (!(areas[hitTriangle] > 0)) {
     return null;
   }
 
-  const extent = Math.max(maxX - minX, maxY - minY, maxZ - minZ, 1);
   const planeTolerance = extent * 1e-5;
   // Corners closer than this count as one; the mesh stores float32 positions.
   const weld = extent * 1e-6;
@@ -168,23 +143,48 @@ export function planarFaceTriangles(positions: ArrayLike<number>, hitTriangle: n
     return true;
   };
 
-  const cornerIds = new Map<string, number>();
+  // A corner is known by its three rounded numbers. They are kept as numbers in an open hash table, not as a text for
+  // every corner; equal as the texts were: -0 is 0 (the + 0), and what is not a number equals itself.
+  const cornerKeys: number[] = [];
+  let cornerSlots = new Int32Array(1024).fill(-1);
+  let slotMask = cornerSlots.length - 1;
   const coords: number[] = [];
   const planar: number[] = [];
   const corners: number[] = [];
-  let seed = 0;
+  // The hit triangle's place among the plane's triangles; -1 while it is not one of them.
+  let seed = -1;
   for (let triangle = 0; triangle < triangleCount; triangle += 1) {
     if (!coplanar(triangle)) continue;
     if (triangle === hitTriangle) seed = planar.length;
     planar.push(triangle);
     for (let corner = 0; corner < 9; corner += 3) {
       const o = triangle * 9 + corner;
-      const key = `${Math.round(positions[o] / weld)},${Math.round(positions[o + 1] / weld)},${Math.round(positions[o + 2] / weld)}`;
-      let id = cornerIds.get(key);
-      if (id === undefined) {
+      const kx = Math.round(positions[o] / weld) + 0;
+      const ky = Math.round(positions[o + 1] / weld) + 0;
+      const kz = Math.round(positions[o + 2] / weld) + 0;
+      let slot = cornerKeyHash(kx, ky, kz) & slotMask;
+      let id = cornerSlots[slot];
+      while (id !== -1) {
+        const k = id * 3;
+        if (sameKeyNumber(cornerKeys[k], kx) && sameKeyNumber(cornerKeys[k + 1], ky) && sameKeyNumber(cornerKeys[k + 2], kz)) break;
+        slot = (slot + 1) & slotMask;
+        id = cornerSlots[slot];
+      }
+      if (id === -1) {
         id = coords.length / 3;
-        cornerIds.set(key, id);
+        cornerSlots[slot] = id;
+        cornerKeys.push(kx, ky, kz);
         coords.push(positions[o], positions[o + 1], positions[o + 2]);
+        // Kept at most half full: the table doubles and every corner takes its place again.
+        if ((id + 1) * 2 > slotMask) {
+          cornerSlots = new Int32Array(cornerSlots.length * 2).fill(-1);
+          slotMask = cornerSlots.length - 1;
+          for (let known = 0; known <= id; known += 1) {
+            let place = cornerKeyHash(cornerKeys[known * 3], cornerKeys[known * 3 + 1], cornerKeys[known * 3 + 2]) & slotMask;
+            while (cornerSlots[place] !== -1) place = (place + 1) & slotMask;
+            cornerSlots[place] = known;
+          }
+        }
       }
       corners.push(id);
     }
@@ -193,6 +193,9 @@ export function planarFaceTriangles(positions: ArrayLike<number>, hitTriangle: n
   // plane round it. Where they make one fan at every corner, what it reached hangs together over edges; when another
   // triangle of the plane meets its box, the plane's other triangles are sorted against it, for those a T-junction joins
   // to it.
+  // The plane fitted round the hit triangle left that triangle itself out: grown from another one, the face would be a
+  // stranger's of the same plane, or nothing at all. The hit triangle stands for the face then, on its own plane.
+  if (seed < 0) return { triangles: [hitTriangle], areas };
   const cornerCount = coords.length / 3;
   const { roundStart, round } = trianglesAtCorners(corners, cornerCount);
   const coordOf = (id: number, axis: number) => coords[id * 3 + axis];
@@ -300,6 +303,45 @@ export function fittedPlane(positions: ArrayLike<number>, vertexOf: (triangle: n
   const fy = sy / length;
   const fz = sz / length;
   return [fx, fy, fz, (fx * cx + fy * cy + fz * cz) / weight];
+}
+
+/** Where a corner's three rounded numbers start looking in the hash table; numbers past 32 bits wrap, which only costs steps. */
+function cornerKeyHash(kx: number, ky: number, kz: number) {
+  const mixed = Math.imul(kx | 0, 73856093) ^ Math.imul(ky | 0, 19349663) ^ Math.imul(kz | 0, 83492791);
+  const stirred = Math.imul(mixed ^ (mixed >>> 15), 0x2c1b3c6d);
+  return stirred ^ (stirred >>> 12);
+}
+
+/** Equal as their texts are: a number equals itself, and so does what is not a number. */
+function sameKeyNumber(a: number, b: number) {
+  return a === b || (Number.isNaN(a) && Number.isNaN(b));
+}
+
+/**
+ * What the face lit under the pointer was found from, and its triangles (1 where a triangle of the mesh is part of it).
+ * `context` names the body's mesh and the kind of face asked for; `position`, `version` and `index` are the mesh's
+ * corners as they were, `matrix` where the mesh stood.
+ */
+export type LitFace = {
+  context: string;
+  position: unknown;
+  version: number;
+  index: unknown;
+  matrix: ArrayLike<number>;
+  inFace: Uint8Array;
+};
+
+/**
+ * Whether `triangle` is part of the face already lit, for the same question asked of the same mesh standing where it
+ * stood: the face need not be searched again while the pointer crosses it. Any change to the mesh, to where it stands
+ * or to what is asked makes this false.
+ */
+export function litFaceHolds(lit: LitFace | null | undefined, context: string, position: unknown, version: number, index: unknown, matrix: ArrayLike<number>, triangle: number): boolean {
+  if (!lit || lit.context !== context || lit.position !== position || lit.version !== version || lit.index !== index) return false;
+  if (!Number.isInteger(triangle) || triangle < 0 || triangle >= lit.inFace.length || lit.inFace[triangle] !== 1) return false;
+  if (lit.matrix.length !== matrix.length) return false;
+  for (let entry = 0; entry < matrix.length; entry += 1) if (lit.matrix[entry] !== matrix[entry]) return false;
+  return true;
 }
 
 /** The triangles at each corner, one run per corner: `round` from `roundStart[corner]` up to `roundStart[corner + 1]`. */
@@ -695,11 +737,37 @@ function shapePivotFrame(shape: WorkplaneShape) {
  * `keep: "top"` keeps the middle of the top face instead, as after a pull on the lower handle.
  */
 export function heightPatchKeepingBase(shape: WorkplaneShape, patch: Partial<WorkplaneShape>, keep: "base" | "top" = "base"): Partial<WorkplaneShape> {
+  // A patch that sets the position itself is left alone by both.
+  const kept = heightPatchKeepingItsFace(shape, patch, keep);
+  return "x" in patch || "z" in patch || "elevation" in patch ? kept : lyingClampPatchKeepingBottom(shape, kept);
+}
+
+/**
+ * A pipe clamp's settings (its stand-off plate, pipe, wall, screws) set its width and depth. Lying on its side, one of them
+ * stands up, so the clamp grew through the plate or floated over it; its lowest point stays instead (Discussion #2730,
+ * Antigravity round 1). A clamp on its own base, also on a sloped workplane, does not rise with them and stays as it is.
+ */
+function lyingClampPatchKeepingBottom(shape: WorkplaneShape, patch: Partial<WorkplaneShape>): Partial<WorkplaneShape> {
+  if (shape.kind !== "pipeClamp" || shape.importedMesh || shape.cadBrep || shape.groupedShapes?.length) return patch;
+  if (patch.width === undefined && patch.depth === undefined) return patch;
+  const turn = quaternionForShape(shape);
+  if (Math.abs(new THREE.Vector3(0, 1, 0).applyQuaternion(turn).y) > 1e-6) return patch;
+  const next = { ...shape, ...patch };
+  const acrossX = Math.abs(new THREE.Vector3(1, 0, 0).applyQuaternion(turn).y);
+  const acrossZ = Math.abs(new THREE.Vector3(0, 0, 1).applyQuaternion(turn).y);
+  const grown = (acrossX * (shapeWidth(next) - shapeWidth(shape)) + acrossZ * (shapeDepth(next) - shapeDepth(shape))) / 2;
+  if (Math.abs(grown) < 1e-9) return patch;
+  return { ...patch, elevation: (shape.elevation ?? 0) + (shape.height - next.height) / 2 + grown };
+}
+
+function heightPatchKeepingItsFace(shape: WorkplaneShape, patch: Partial<WorkplaneShape>, keep: "base" | "top"): Partial<WorkplaneShape> {
   const height = patch.height;
   if (typeof height !== "number" || !Number.isFinite(height) || height === shape.height) return patch;
   if ("x" in patch || "z" in patch || "elevation" in patch) return patch;
   if (!shapeIsTurned(shape)) return patch;
-  const up = new THREE.Vector3(0, mirrorSign(shape.mirrorY), 0).applyQuaternion(quaternionForShape(shape));
+  // A mirrored body is mirrored about its own middle, so it fills the same room and its base is still the face below
+  // along the turned up axis; the mirror must not turn that axis round.
+  const up = new THREE.Vector3(0, 1, 0).applyQuaternion(quaternionForShape(shape));
   const side = keep === "top" ? 1 : -1;
   const kept = new THREE.Vector3(shape.x, (shape.elevation ?? 0) + shape.height / 2, shape.z).addScaledVector(up, side * shape.height / 2);
   const centre = kept.addScaledVector(up, -side * height / 2);
@@ -741,6 +809,16 @@ export function shapePivotWorld(shape: WorkplaneShape): PivotPoint | null {
   return { x: point.x, y: point.y, z: point.z };
 }
 
+/**
+ * Where a body turns about in the world: its own pivot, or else its centre, about which a body without one turns.
+ * The inspector shows this point, so the pivot can be typed in before one is set (Discussion #2699).
+ */
+export function shapePivotOrCentre(shape: WorkplaneShape): PivotPoint {
+  const own = shapePivotWorld(shape);
+  if (own) return own;
+  return { x: shape.x, y: (shape.elevation ?? 0) + shape.height / 2, z: shape.z };
+}
+
 /** The value to store on a body for a pivot at a point in the world. */
 export function shapePivotFromWorld(shape: WorkplaneShape, point: PivotPoint): [number, number, number] {
   const { size, mirror, center, turn } = shapePivotFrame(shape);
@@ -756,4 +834,28 @@ export function carryShapePivot(from: WorkplaneShape, to: WorkplaneShape): Workp
   const world = shapePivotWorld(from);
   if (!world) return to;
   return { ...to, rotationPivot: shapePivotFromWorld(to, world) };
+}
+
+export type UnselectedShapePivot = {
+  id: string;
+  point: PivotPoint;
+};
+
+/**
+ * The own pivots of bodies that are not selected (Discussion #140). Hidden bodies and
+ * preview-only ghosts are skipped; for a closed group only the group's own pivot counts,
+ * not its inner parts.
+ */
+export function unselectedShapePivots(
+  shapes: readonly WorkplaneShape[],
+  selectedIds: readonly string[],
+): UnselectedShapePivot[] {
+  const selected = new Set(selectedIds);
+  const result: UnselectedShapePivot[] = [];
+  for (const shape of shapes) {
+    if (shape.hidden || shape.previewOnly || selected.has(shape.id)) continue;
+    const point = shapePivotWorld(shape);
+    if (point) result.push({ id: shape.id, point });
+  }
+  return result;
 }

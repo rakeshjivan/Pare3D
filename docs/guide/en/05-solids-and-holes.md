@@ -13,6 +13,10 @@ As long as nothing is grouped, nothing happens with a hole. It just lies there a
 
 ![The cylinder is a hole. It sticks out of the top of the cube so that it cuts all the way through.](shot:hole-before)
 
+### Room for sharp corners in a box hole
+
+A printer cannot print the sharp inside corner of a rectangular hole: the nozzle is round, so every corner comes out a little rounded, and a part with sharp corners, such as a square peg or an insert, does not go in. Set a {{ui:shape.box}} as a hole and switch on {{ui:prop.cornerRelief}}: a small round hole then sits on each corner and gives the corners of the part room. {{ui:prop.cornerReliefDiameter}} starts at 0.5 mm, right for a 0.4 mm nozzle; take about the nozzle size plus 0.1 mm. The diameter stays when you resize the box, and the hole is an exact body. A solid box keeps its sharp corners.
+
 ## Grouping
 
 Select solids and hole(s) and click {{ui:editor.tool.group}} ([[Ctrl]]+[[G]]). Now the holes remove the material from the solids they touch. What remains is one single new shape.
@@ -31,6 +35,12 @@ If several solids are in the group, they are joined. Two solids that touch becom
 With large meshes, such as an imported STL with hundreds of thousands of triangles, the cut takes a few seconds. Pare 3D then works in the background and shows "{{ui:status.computing}}"; meanwhile you can turn the view and use the interface. If you change the scene in that time, the result is dropped and Pare 3D tells you so. The same goes for {{ui:editor.tool.split}}.
 
 You can treat a group like a shape: move, rotate, colour, group again. {{ui:editor.tool.ungroup}} ([[Ctrl]]+[[Shift]]+[[G]]) dissolves it and the individual parts are back.
+
+### A rounded foot that stays with the shape
+
+Where a post stands on a plate, the edge tool can round the edge between them once they are grouped, but that rounding belongs to the group and is gone when you ungroup it. Give the post itself a {{ui:prop.flareBottom}} instead: its foot then runs out in a hollow curve into the face it stands on, and it stays with the post when you group, ungroup, copy or resize it. {{ui:prop.flareTop}} does the same at the top; on a hole whose top is flush with a face, it rounds the rim of the hole. With {{ui:prop.flareStyle}} both become a 45° chamfer. The box, cylinder, ellipse, polygon, capsule and a rounded box with a flat top and bottom take it. The shape's size stays the size of its body; the flare reaches outside it. Both settings appear once {{ui:prop.flare}} is switched on.
+
+A rounded {{ui:prop.flareTop}} on a body is a brim that hangs out: most of its width is steeper than 45° and needs supports, and the properties say so. As a chamfer it prints without supports. At the foot a rounded flare is no trouble, it lies on the plate.
 
 ### Making a group a hole
 
@@ -98,7 +108,7 @@ The loft is an exact CAD body; the edge tools and the STEP export take it as one
 
 ## Cutting one body out of another
 
-For parts that have to fit, a shaft in a collar, a bolt in a case, you make the one part and cut it out of the other. Select the two bodies and click {{ui:editor.tool.cutOut}} in the {{ui:editor.group.combine}} area, or right-click and choose it there. The panel names the part that stays and the body that gets the cavity; layerling takes the smaller one as the part, and a click on {{ui:cutOut.swap}} turns it around. The {{ui:cutOut.clearance}} makes the cavity that much larger than the part on every side: 0 fits exactly, 0.2 mm is a usual room for a printed fit. {{ui:cutOut.apply}} cuts a copy of the part out of the other body and leaves the part itself where it is. The result is a group: {{ui:editor.tool.ungroup}} takes the cut apart again. A clearance needs the part to be an exact body, like the {{ui:editor.tool.offset}} tool, which it uses.
+For parts that have to fit, a shaft in a collar, a bolt in a case, you make the one part and cut it out of the other. Select the two bodies and click {{ui:editor.tool.cutOut}} in the {{ui:editor.group.combine}} area, or right-click and choose it there. The panel names the part that stays and the body that gets the cavity; Pare 3D takes the smaller one as the part, and a click on {{ui:cutOut.swap}} turns it around. The {{ui:cutOut.clearance}} makes the cavity that much larger than the part on every side: 0 fits exactly, 0.2 mm is a usual room for a printed fit. {{ui:cutOut.apply}} cuts a copy of the part out of the other body and leaves the part itself where it is. The result is a group: {{ui:editor.tool.ungroup}} takes the cut apart again. A clearance needs the part to be an exact body, like the {{ui:editor.tool.offset}} tool, which it uses.
 
 ## Punching an outline through a body
 
@@ -137,6 +147,6 @@ An imported mesh needs a closed surface to be split, grouped or cut. If it has o
 
 ## Separating parts
 
-If a shape consists of several separate pieces, such as text made of single letters, {{ui:inspector.separateParts}} splits it into independent shapes. The entry is also in the menu you get with a right click on the shape.
+If a shape consists of several separate pieces, such as text made of single letters, {{ui:inspector.separateParts}} splits it into independent shapes. The entry is also in the menu you get with a right click on the shape. It works for a hole too: a hole of several loose pieces, such as the dimples of a lid, comes apart into one hole for each piece.
 
 > **Tip:** Always build holes a little longer than the part they are to pass through. If the hole ends exactly flush with the face, a wafer-thin skin sometimes remains. One millimetre of overshoot makes sure.

@@ -18,15 +18,17 @@ import { textNeedsJapanese, textNeedsJapaneseLevel2 } from "@/lib/japaneseText";
  * lookup.
  */
 
+// The faces came with three.js until r185, which left its example fonts out of the package; they are kept in
+// src/fonts/three with their licences (MgOpen, Droid: Apache 2.0, Kenney: CC0).
 const fontLoaders = {
-  Multilanguage: () => import("three/examples/fonts/helvetiker_bold.typeface.json"),
-  Sans: () => import("three/examples/fonts/droid/droid_sans_bold.typeface.json"),
-  Serif: () => import("three/examples/fonts/droid/droid_serif_bold.typeface.json"),
-  Script: () => import("three/examples/fonts/gentilis_bold.typeface.json"),
-  Monospace: () => import("three/examples/fonts/droid/droid_sans_mono_regular.typeface.json"),
-  Rounded: () => import("three/examples/fonts/optimer_bold.typeface.json"),
+  Multilanguage: () => import("@/fonts/three/helvetiker_bold.typeface.json"),
+  Sans: () => import("@/fonts/three/droid/droid_sans_bold.typeface.json"),
+  Serif: () => import("@/fonts/three/droid/droid_serif_bold.typeface.json"),
+  Script: () => import("@/fonts/three/gentilis_bold.typeface.json"),
+  Monospace: () => import("@/fonts/three/droid/droid_sans_mono_regular.typeface.json"),
+  Rounded: () => import("@/fonts/three/optimer_bold.typeface.json"),
   // Stencil is drawn from the Multilanguage face with straight segments.
-  Stencil: () => import("three/examples/fonts/helvetiker_bold.typeface.json"),
+  Stencil: () => import("@/fonts/three/helvetiker_bold.typeface.json"),
 } satisfies Record<string, () => Promise<{ default: unknown }>>;
 
 let loadedFonts: Record<string, Font> | null = null;
@@ -51,7 +53,6 @@ export function withFallbackGlyphs(data: FontData, fallback: FontData): FontData
   const missing = Object.keys(borrowed).filter((char) => !own[char]);
   if (missing.length === 0) return data;
   const scale = (data.resolution ?? 1000) / (fallback.resolution ?? 1000);
-  const scaled = (value: number | undefined) => (value === undefined ? undefined : value * scale);
   const glyphs: Record<string, GlyphData> = { ...own };
   for (const char of missing) {
     const glyph = borrowed[char];
@@ -60,17 +61,23 @@ export function withFallbackGlyphs(data: FontData, fallback: FontData): FontData
       glyphs[char] = glyph;
       continue;
     }
-    glyphs[char] = {
-      x_min: scaled(glyph.x_min),
-      x_max: scaled(glyph.x_max),
-      ha: glyph.ha * scale,
-      o: glyph.o
-        ?.split(" ")
-        .map((token) => (token === "" || Number.isNaN(Number(token)) ? token : String(Number(token) * scale)))
-        .join(" "),
-    };
+    glyphs[char] = scaledGlyph(glyph, scale);
   }
   return { ...data, glyphs } as FontData;
+}
+
+/** A glyph in another face's units: its widths and every number of its outline times `scale`. */
+function scaledGlyph(glyph: GlyphData, scale: number): GlyphData {
+  const scaled = (value: number | undefined) => (value === undefined ? undefined : value * scale);
+  return {
+    x_min: scaled(glyph.x_min),
+    x_max: scaled(glyph.x_max),
+    ha: glyph.ha * scale,
+    o: glyph.o
+      ?.split(" ")
+      .map((token) => (token === "" || Number.isNaN(Number(token)) ? token : String(Number(token) * scale)))
+      .join(" "),
+  };
 }
 
 /**
@@ -176,6 +183,10 @@ export function textFont(name: string | undefined): Font {
       if (!entry.font) {
         let data = sansData ? withFallbackGlyphs(entry.data, sansData) : entry.data;
         if (japaneseData) data = withFallbackGlyphs(data, japaneseData);
+        // Its own glyph table: the Japanese or Chinese letters lent later (lend) go into the parsed face, never into
+        // entry.data, which a font that already had every letter handed through unchanged - the saved font then
+        // carried thousands of borrowed kanji (Antigravity, round 31).
+        if (data === entry.data) data = { ...data, glyphs: { ...(data.glyphs as object) } } as FontData;
         entry.font = new FontLoader().parse(data);
       }
       return entry.font;
@@ -184,7 +195,7 @@ export function textFont(name: string | undefined): Font {
   if (name === JAPANESE_FONT) {
     if (japaneseFont) return japaneseFont;
     // Chosen before it arrived: Multilanguage meanwhile, and the text is drawn again when it is here.
-    void loadJapaneseTypeface();
+    loadJapaneseTypeface().catch(() => undefined);
   }
   return loadedFonts[name ?? "Multilanguage"] ?? loadedFonts.Multilanguage;
 }
@@ -225,6 +236,8 @@ let japaneseLevel2Done = false;
 const chinesePromises = new Map<ChineseFile, Promise<void>>();
 const chineseDone = new Set<ChineseFile>();
 let japaneseRevision = 0;
+/** Counts every change to the letters of any font (one's own or the Japanese face), for whoever draws text. */
+let fontChanges = 0;
 
 export function japaneseTypefaceLoaded() {
   return japaneseFont !== null;
@@ -235,9 +248,13 @@ export function japaneseLevel2Loaded() {
 }
 
 /** Adds the characters a font lacks, in place: the parsed Font reads its glyphs at drawing time, so nothing is parsed again. */
-function lend(font: { data: unknown }, borrowed: Record<string, GlyphData>) {
-  const glyphs = (font.data as FontData).glyphs as Record<string, GlyphData>;
-  for (const char of Object.keys(borrowed)) if (!glyphs[char]) glyphs[char] = borrowed[char];
+function lend(font: { data: unknown }, borrowed: Record<string, GlyphData>, borrowedResolution: number | undefined) {
+  const data = font.data as FontData;
+  const glyphs = data.glyphs as Record<string, GlyphData>;
+  // In the font's own units, as withFallbackGlyphs does: a font of one's own drawn on 2,048 units showed the
+  // characters, drawn on 1,000, at less than half their size.
+  const scale = (data.resolution ?? 1000) / (borrowedResolution ?? 1000);
+  for (const char of Object.keys(borrowed)) if (!glyphs[char]) glyphs[char] = scale === 1 ? borrowed[char] : scaledGlyph(borrowed[char], scale);
 }
 
 /** Fetches the Japanese face once and lends its characters to every face the editor has. */
@@ -249,9 +266,10 @@ export function loadJapaneseTypeface(): Promise<void> {
       // Its own Latin is complete; the Greek and Cyrillic it lacks come from Sans like everywhere.
       japaneseFont = new FontLoader().parse(sansData ? withFallbackGlyphs(data, sansData) : data);
       const borrowed = data.glyphs as Record<string, GlyphData>;
-      for (const font of new Set(Object.values(loadedFonts ?? {}))) lend(font, borrowed);
-      for (const entry of customFonts.values()) if (entry.font) lend(entry.font, borrowed);
+      for (const font of new Set(Object.values(loadedFonts ?? {}))) lend(font, borrowed, data.resolution);
+      for (const entry of customFonts.values()) if (entry.font) lend(entry.font, borrowed, data.resolution);
       japaneseRevision += 1;
+      fontChanges += 1;
       customFontListeners.forEach((listener) => listener());
     })
     .catch((error) => {
@@ -268,11 +286,12 @@ export function loadJapaneseTypeface(): Promise<void> {
 /** Adds a later file's characters to the Japanese face, its data, every face and every font of one's own. */
 function lendEverywhere(data: FontData) {
   const borrowed = data.glyphs as Record<string, GlyphData>;
-  if (japaneseData) lend({ data: japaneseData }, borrowed);
-  if (japaneseFont) lend(japaneseFont, borrowed);
-  for (const font of new Set(Object.values(loadedFonts ?? {}))) lend(font, borrowed);
-  for (const entry of customFonts.values()) if (entry.font) lend(entry.font, borrowed);
+  if (japaneseData) lend({ data: japaneseData }, borrowed, data.resolution);
+  if (japaneseFont) lend(japaneseFont, borrowed, data.resolution);
+  for (const font of new Set(Object.values(loadedFonts ?? {}))) lend(font, borrowed, data.resolution);
+  for (const entry of customFonts.values()) if (entry.font) lend(entry.font, borrowed, data.resolution);
   japaneseRevision += 1;
+  fontChanges += 1;
   customFontListeners.forEach((listener) => listener());
 }
 
@@ -331,10 +350,11 @@ export function loadChineseFile(file: ChineseFile): Promise<void> {
 }
 
 /** Waits for every file a text needs - the Japanese face, its level-2 kanji, the Chinese files - for code that draws once and cannot draw again. */
-export async function loadGlyphsForText(text: string): Promise<void> {
-  if (!textNeedsJapanese(text)) return;
+export async function loadGlyphsForText(text: string, font?: string): Promise<void> {
+  if (font !== JAPANESE_FONT && !textNeedsJapanese(text)) return;
   const ignore = () => undefined;
   await loadJapaneseTypeface().catch(ignore);
+  if (!textNeedsJapanese(text)) return;
   const waits: Promise<void>[] = [];
   if (textNeedsJapaneseLevel2(text)) waits.push(loadJapaneseLevel2().catch(ignore));
   for (const file of chineseFilesFor(text)) waits.push(loadChineseFile(file).catch(ignore));
@@ -343,8 +363,8 @@ export async function loadGlyphsForText(text: string): Promise<void> {
 
 /*
  * Fonts of one's own (customFonts.ts), by their id ("custom:<hash of the file>"). A font read
- * from a file or from the computer is complete; one a design brought along holds only the
- * letters its texts use. A complete one always wins; the letters of several designs add up.
+ * from a file or from the computer is complete; one a design brought along holds only A to Z,
+ * a to z and the other letters its texts use. A complete one always wins; the letters of several designs add up.
  */
 type CustomFontEntry = { id: string; name: string; data: FontData; complete: boolean; font: Font | null; revision: number };
 
@@ -360,6 +380,18 @@ export function registerCustomFont(typeface: CustomTypeface, complete: boolean) 
     data = { ...existing.data, glyphs: { ...(existing.data.glyphs as object), ...(typeface.data.glyphs as object) } } as FontData;
   }
   customFonts.set(typeface.id, { id: typeface.id, name: existing?.complete ? existing.name : typeface.name, data, complete, font: null, revision: (existing?.revision ?? 0) + 1 });
+  fontChanges += 1;
+  customFontListeners.forEach((listener) => listener());
+}
+
+/**
+ * Forgets a font of one's own, for one removed from the browser that no text of the open design uses: it stayed in
+ * the list as "from this design" and could not be removed again (Antigravity, round 31). A font a text still uses must
+ * stay, or the text falls back and the next save leaves it out.
+ */
+export function unregisterCustomFont(id: string) {
+  if (!customFonts.delete(id)) return;
+  fontChanges += 1;
   customFontListeners.forEach((listener) => listener());
 }
 
@@ -378,6 +410,11 @@ export function customFontEntry(id: string) {
 /** Changes whenever a font's letters change - a font of one's own, or the Japanese face arriving for all - so cached text shapes are drawn again. */
 export function customFontRevision(id: string | undefined) {
   return (id ? customFonts.get(id)?.revision ?? 0 : 0) + japaneseRevision * 1000;
+}
+
+/** Goes up whenever customFontRevision may give another number for any font: the 3D view then looks at its texts again. */
+export function fontChangeCount() {
+  return fontChanges;
 }
 
 /** The display name of a text's font: a built-in name, a font of one's own, or null when it is missing. */

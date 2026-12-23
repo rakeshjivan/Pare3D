@@ -70,7 +70,7 @@ describe("the dovetail's settings", () => {
   });
 
   it("hold every value within its field and keep the rest", () => {
-    expect(normalizeSplitConnectorOptions({ kind: "Dovetail", dovetailWidth: 1, dovetailDepth: 99, dovetailAngle: 2, dovetailTurn: 400 })).toEqual({
+    expect(normalizeSplitConnectorOptions({ kind: "Dovetail", dovetailWidth: 1, dovetailDepth: 99, dovetailAngle: -2, dovetailTurn: 400 })).toEqual({
       ...SPLIT_CONNECTOR_DEFAULTS, kind: "dovetail", dovetailWidth: MIN_DOVETAIL_WIDTH, dovetailDepth: MAX_DOVETAIL_DEPTH, dovetailAngle: MIN_DOVETAIL_ANGLE, dovetailTurn: MAX_DOVETAIL_TURN,
     });
     expect(normalizeSplitConnectorOptions({ dovetailWidth: "80", dovetailDepth: 0, dovetailAngle: 60, dovetailTurn: "-12,5" })).toMatchObject({
@@ -87,6 +87,14 @@ describe("the dovetail's settings", () => {
     expect(dovetailGrooveDepth(dovetail)).toBeCloseTo(4 + CONNECTOR_END_PLAY, 9);
     expect(dovetailChamfer(dovetail)).toBeCloseTo(0.8, 9);
     expect(dovetailChamfer({ dovetailWidth: 3, dovetailDepth: 1.5 })).toBeCloseTo(0.3, 9);
+  });
+
+  it("chamfer the tongue's ends to begin with, and leave them square when switched off (Discussion #2258)", () => {
+    expect(SPLIT_CONNECTOR_DEFAULTS.dovetailChamfers).toBe(true);
+    expect(normalizeSplitConnectorOptions({ dovetailChamfers: false }).dovetailChamfers).toBe(false);
+    expect(normalizeSplitConnectorOptions({ dovetailChamfers: "no" }).dovetailChamfers).toBe(true);
+    expect(dovetailChamfer({ ...dovetail, dovetailChamfers: true })).toBeCloseTo(0.8, 9);
+    expect(dovetailChamfer({ ...dovetail, dovetailChamfers: false })).toBe(0);
   });
 
   it("give a cut face one tongue for every six widths across it, at least one and at most four", () => {

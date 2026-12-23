@@ -1,19 +1,35 @@
 // Pare 3D (build 126): the editor bridge in the app's own server.
 //
 // The open editor page heartbeats here, long-polls for commands and posts their results; whoever
-// drives the editor (the AI panel's agent in ai.mjs, or an MCP client such as Gemini CLI running
-// scripts/layerling-mcp-server.mjs) posts commands. The same protocol as the development server's
+// drives the editor (Claude, through scripts/layerling-mcp-server.mjs) posts commands. The same protocol as the development server's
 // /api/layerling-mcp route (apps/web/src/app/api/layerling-mcp/route.ts and lib/layerlingMcpStore.ts),
 // in plain JavaScript for the app's Bun runtime. The server only listens on 127.0.0.1.
 
 export const MCP_ROUTE = "/api/layerling-mcp";
 const STALE_MS = 15_000;
+// An editor at work does not poll, and a hidden page's timers run about once a minute.
+const BUSY_STALE_MS = 300_000;
+const COMMAND_LIMIT_MS = 780_000;
 const LONG_POLL_MS = 25_000;
+/** Claude says it is there every 20 s. */
+const CLIENT_STALE_MS = 50_000;
 
 const editors = new Map();
 const queues = new Map();
 const pending = new Map();
 const pollWaiters = new Map();
+/** Editors whose page said it is going away: no patience with those. */
+const leaving = new Set();
+let clientSeen = 0;
+
+/** Whether Claude is connected right now. */
+export const clientConnected = () => Date.now() - clientSeen < CLIENT_STALE_MS;
+
+function staleAfter(editorId) {
+  if (leaving.has(editorId)) return STALE_MS;
+  for (const entry of pending.values()) if (entry.editorId === editorId) return BUSY_STALE_MS;
+  return STALE_MS;
+}
 
 function commandId() {
   return globalThis.crypto?.randomUUID?.() ?? `pare-ai-${Date.now()}-${Math.random().toString(36).slice(2)}`;
@@ -29,8 +45,9 @@ function settleWaiter(editorId, waiter, command) {
 
 function prune(now = Date.now()) {
   for (const [editorId, editor] of editors) {
-    if (pollWaiters.has(editorId) || now - editor.lastSeen <= STALE_MS) continue;
+    if (pollWaiters.has(editorId) || now - editor.lastSeen <= staleAfter(editorId)) continue;
     editors.delete(editorId);
+    leaving.delete(editorId);
     queues.delete(editorId);
     for (const [id, entry] of pending) {
       if (entry.editorId !== editorId) continue;
@@ -87,8 +104,12 @@ export function dispatchCommand({ editorId, editorNumber, action, params = {}, t
   return new Promise((resolve) => {
     const timer = setTimeout(() => {
       pending.delete(command.id);
+      // Not picked up yet: it must not run later, after the caller was told it timed out.
+      const queue = queues.get(editor.editorId);
+      const at = queue?.findIndex((entry) => entry.id === command.id) ?? -1;
+      if (at >= 0) queue.splice(at, 1);
       resolve({ commandId: command.id, ok: false, error: `Timed out waiting for editor ${editor.editorNumber}`, completedAt: Date.now() });
-    }, Math.max(1_000, Math.min(timeoutMs, 120_000)));
+    }, Math.max(1_000, Math.min(timeoutMs, COMMAND_LIMIT_MS)));
     pending.set(command.id, { editorId: editor.editorId, resolve, timer });
   });
 }
@@ -130,14 +151,29 @@ export async function handleBridge(req, res, url) {
   }
   if (body.type === "heartbeat") {
     if (!isObject(body.editor) || typeof body.editor.editorId !== "string") return send(res, 400, { error: "Invalid editor heartbeat." }), true;
-    prune();
     editors.set(body.editor.editorId, { ...body.editor, lastSeen: Date.now() });
+    leaving.delete(body.editor.editorId);
+    prune();
     if (!queues.has(body.editor.editorId)) queues.set(body.editor.editorId, []);
     send(res, 200, { ok: true, editors: listEditors() });
     return true;
   }
+  if (body.type === "client") {
+    clientSeen = Date.now();
+    send(res, 200, { ok: true });
+    return true;
+  }
+  if (body.type === "leave") {
+    if (typeof body.editorId !== "string") return send(res, 400, { error: "Invalid editor leave." }), true;
+    if (editors.has(body.editorId)) leaving.add(body.editorId);
+    const waiter = pollWaiters.get(body.editorId);
+    if (waiter) settleWaiter(body.editorId, waiter, null);
+    send(res, 200, { ok: true });
+    return true;
+  }
   if (body.type === "poll") {
     if (typeof body.editorId !== "string") return send(res, 400, { error: "Invalid editor poll." }), true;
+    leaving.delete(body.editorId);
     const closed = new Promise((resolve) => res.on("close", resolve));
     const command = await waitForCommand(body.editorId, closed);
     if (!res.writableEnded && !res.destroyed) send(res, 200, { command });
