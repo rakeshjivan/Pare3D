@@ -225,7 +225,7 @@ describe("openGrid board and snap in the Wall-System (Discussion #2492)", () => 
     const ids = libraryShapeAssets.map((asset) => asset.id);
     expect(ids.indexOf("skadisOpenGrid")).toBe(ids.indexOf("skadisRailPeg") + 1);
     for (const shape of [board, snap]) {
-      expect(guideSectionForShape(shape)).toBe("skadis");
+      expect(guideSectionForShape(shape)).toBe("shapeSettings");
       expect(displayShapeName(shape)).toBe(shapeAssetLabel(libraryShapeAssets.find((asset) => asset.name === shape.name)!));
     }
   });

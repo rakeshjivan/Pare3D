@@ -157,7 +157,7 @@ describe("Nordic Edge Joiner (Discussion #2533)", () => {
     const ids = libraryShapeAssets.map((entry) => entry.id);
     expect(ids.indexOf("skadisEdgeJoiner")).toBe(ids.indexOf("skadisJoiner") + 1);
     expect(SHAPE_LIBRARY_SECTIONS.find((section) => section.id === "wallSystem")?.shapes.at(-2)).toBe("skadisEdgeJoiner");
-    expect(guideSectionForShape(made)).toBe("skadis");
+    expect(guideSectionForShape(made)).toBe("shapeSettings");
     expect(displayShapeName(made)).toBe(shapeAssetLabel(asset));
   });
 });

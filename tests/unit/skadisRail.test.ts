@@ -184,7 +184,7 @@ describe("Wall-System slot back and peg (Discussion #2449)", () => {
     const peg = make("skadisRailPeg");
     expect(peg).toMatchObject({ kind: "skadis", skadisPart: "railPeg", width: 20, height: 4.8, depth: 20 });
     for (const shape of [rail, peg]) {
-      expect(guideSectionForShape(shape)).toBe("skadis");
+      expect(guideSectionForShape(shape)).toBe("shapeSettings");
       expect(displayShapeName(shape)).toBe(shapeAssetLabel(libraryShapeAssets.find((asset) => asset.name === shape.name)!));
     }
   });

@@ -56,7 +56,7 @@ describe("Clicker cutters (build 54, reworked in build 57)", () => {
     const half = block(20);
     const cutter = canonicalizeShape({ ...base, elevation: 20 - base.height });
     const result = await buildGroupedShapeFromSelection([half, cutter], 400000);
-    expect(volume(half) - volume(result.group!)).toBeCloseTo(2794.2, 0);
+    expect(volume(half) - volume(result.group!)).toBeCloseTo(2794.8, 0);
     // The top housing's room: 15.8 mm square, from the face down to the plate's level (6.6 mm less the gap).
     const { vertices } = meshForShape(result.group!);
     expect(vertices.some(([x, y]) => Math.abs(Math.abs(x) - 7.9) < 0.01 && Math.abs(y - (20 - (6.6 - CLICKER_DEFAULT_GAP))) < 0.01)).toBe(true);

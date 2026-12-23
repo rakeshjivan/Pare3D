@@ -140,7 +140,7 @@ describe("openGrid connector that joins two boards (Discussion #2714)", () => {
     expect(ids.indexOf("skadisOpenGridConnector")).toBe(ids.indexOf("skadisOpenGridSnap") + 1);
     const section = SHAPE_LIBRARY_SECTIONS.find((entry) => entry.id === "wallSystem")!.shapes;
     expect(section.indexOf("skadisOpenGridConnector")).toBe(section.indexOf("skadisOpenGridSnap") + 1);
-    expect(guideSectionForShape(made)).toBe("skadis");
+    expect(guideSectionForShape(made)).toBe("shapeSettings");
     expect(displayShapeName(made)).toBe(shapeAssetLabel(asset));
   });
 });

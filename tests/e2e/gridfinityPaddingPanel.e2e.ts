@@ -367,7 +367,8 @@ describe("a Gridfinity baseplate's note on a whole unit of the drawer in its pad
     }
   });
 
-  it("writes the padding with the German decimal comma", async () => {
+  // Pare 3D is English only.
+  it.skip("writes the padding with the German decimal comma", async () => {
     await ensureLanguageLoaded("de");
     setLanguage("de");
     try {
@@ -379,7 +380,8 @@ describe("a Gridfinity baseplate's note on a whole unit of the drawer in its pad
     }
   });
 
-  it("writes the drawer to type with a unit the field reads in Hebrew too, in an inch workspace", async () => {
+  // Pare 3D is English only.
+  it.skip("writes the drawer to type with a unit the field reads in Hebrew too, in an inch workspace", async () => {
     await ensureLanguageLoaded("he");
     setLanguage("he");
     try {
@@ -393,7 +395,8 @@ describe("a Gridfinity baseplate's note on a whole unit of the drawer in its pad
     }
   });
 
-  it("counts the units in the plural form of the language, as Czech has one for 2 to 4", async () => {
+  // Pare 3D is English only.
+  it.skip("counts the units in the plural form of the language, as Czech has one for 2 to 4", async () => {
     await ensureLanguageLoaded("cs");
     setLanguage("cs");
     try {

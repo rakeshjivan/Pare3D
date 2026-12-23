@@ -194,7 +194,8 @@ describe("History view: the steps of the picked objects (Discussion #2349)", () 
     expect(latest!.watched).toEqual([]);
   });
 
-  it("is translated", async () => {
+  // Pare 3D is English only.
+  it.skip("is translated", async () => {
     await ensureLanguageLoaded("de");
     setLanguage("de");
     render(["box-1"]);

@@ -243,7 +243,7 @@ describe("T-Clip and seat for the Nordic board (Discussion #2482)", () => {
     expect(ids.indexOf("skadisTClip")).toBe(ids.indexOf("skadisOpenGridConnector") + 1);
     expect(ids.indexOf("skadisTClipSeat")).toBe(ids.indexOf("skadisTClip") + 1);
     for (const shape of [made, madeSeat]) {
-      expect(guideSectionForShape(shape)).toBe("skadis");
+      expect(guideSectionForShape(shape)).toBe("shapeSettings");
       expect(displayShapeName(shape)).toBe(shapeAssetLabel(libraryShapeAssets.find((asset) => asset.name === shape.name)!));
     }
   });

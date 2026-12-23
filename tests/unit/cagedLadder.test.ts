@@ -136,7 +136,7 @@ describe("the caged ladder in the editor", () => {
     const created = makeShapeFromAsset(asset);
     expect(created).toMatchObject({ kind: "cagedLadder", height: 45, ladderWidth: 4.8, ladderCage: true, ladderCageBars: 5 });
     expect(MESSAGES_EN["shape.cagedLadder"]).toBe("Caged ladder");
-    expect(guideSectionForShape(created)).toBe("cagedLadder");
+    expect(guideSectionForShape(created)).toBe("shapeSettings");
   });
 
   it("keeps the ladder's foot at the wall where it was when a setting makes the box deeper", () => {

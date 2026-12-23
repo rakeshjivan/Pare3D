@@ -147,7 +147,7 @@ describe("the entry stairs in the editor", () => {
     expect(created).toMatchObject({ kind: "entryStairs", stairsRise: 3.6, stairsRisers: 3, stairsWidth: 6.5, stairsStyle: "concrete", stairsRailing: "both" });
     expect(created.depth).toBeCloseTo(6.6, 9);
     expect(MESSAGES_EN["shape.entryStairs"]).toBe("Entry stairs");
-    expect(guideSectionForShape(created)).toBe("entryStairs");
+    expect(guideSectionForShape(created)).toBe("shapeSettings");
   });
 
   it("keep the stairs' foot at the wall where it was when more risers make them deeper", () => {

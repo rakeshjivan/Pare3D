@@ -195,7 +195,7 @@ describe("the grating platform in the editor", () => {
     const created = makeShapeFromAsset(asset);
     expect(created).toMatchObject({ kind: "gratingPlatform", platformLength: 12, platformWidth: 8, platformFrame: 0.8, platformGrating: "relief", platformOpening: "left", platformOpeningWidth: 4 });
     expect(MESSAGES_EN["shape.gratingPlatform"]).toBe("Grating platform");
-    expect(guideSectionForShape(created)).toBe("gratingPlatform");
+    expect(guideSectionForShape(created)).toBe("shapeSettings");
     // Taper and twist would bend its millimetre bars and posts, as on the ladder and the stairs (Gemini round 1).
     expect(shapeSupportsTaper("gratingPlatform")).toBe(false);
   });

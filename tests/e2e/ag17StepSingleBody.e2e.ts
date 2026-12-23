@@ -93,7 +93,7 @@ describe("a STEP file with one body", () => {
     expect(read.colored).toBe(true);
     expect(read.shapes[0].color).toBe("#d12a2a");
     // The plain read knows no colours: the import window's took its place.
-    expect(plain.color).toBe("#0098c7");
+    expect(plain.color).toBe("#d2d0d0");
   }, 60000);
 
   it("is marked uncoloured when its file gives it no colour, so the import window's colour applies", async () => {

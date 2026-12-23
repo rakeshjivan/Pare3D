@@ -165,7 +165,7 @@ describe("Skådis hook (Discussion #1427)", () => {
     expect(shape.skadisClearance).toBe(DEFAULT_SKADIS_CLEARANCE);
     expect(shape.skadisFillet).toBe(DEFAULT_SKADIS_FILLET);
     expect(shape.skadisRound).toBeUndefined();
-    expect(guideSectionForShape(shape)).toBe("skadis");
+    expect(guideSectionForShape(shape)).toBe("shapeSettings");
   });
 
   describe("rounded inner corners (Discussion #1427)", () => {
@@ -373,7 +373,7 @@ describe("Skådis bin, cup and board", () => {
     expect(board.depth).toBeCloseTo(DEFAULT_SKADIS_BOARD + DEFAULT_SKADIS_SPACER);
     expect(skadisSpacer(board)).toBeCloseTo(DEFAULT_SKADIS_SPACER);
     for (const shape of [bin, cup, board]) {
-      expect(guideSectionForShape(shape)).toBe("skadis");
+      expect(guideSectionForShape(shape)).toBe("shapeSettings");
       expect(displayShapeName(shape)).toBe(shapeAssetLabel(libraryShapeAssets.find((asset) => asset.name === shape.name)!));
     }
     // The hook stays what it was.

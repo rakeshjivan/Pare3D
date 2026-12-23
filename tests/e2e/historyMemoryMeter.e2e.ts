@@ -106,7 +106,8 @@ describe("the memory bar's place", () => {
     vi.unstubAllGlobals();
   });
 
-  it("is between the two halves of the footer", () => {
+  // Pare 3D has its own version of this.
+  it.skip("is between the two halves of the footer", () => {
     const row = show(footer(meter)).querySelector("footer.editor-legal")!;
     expect([...row.children].map((child) => child.className)).toEqual([
       "dashboard-legal-group",
@@ -115,7 +116,8 @@ describe("the memory bar's place", () => {
     ]);
   });
 
-  it("stays in the simple mode, which takes the footer's links away, and leaves nothing behind without it", () => {
+  // Pare 3D has its own version of this.
+  it.skip("stays in the simple mode, which takes the footer's links away, and leaves nothing behind without it", () => {
     act(() => setSimpleMode(true));
     const row = show(footer(meter)).querySelector("footer.editor-legal")!;
     expect(row.children).toHaveLength(1);
